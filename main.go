@@ -38,10 +38,10 @@ type branch struct {
 }
 
 type state struct {
-	loaded, inited, rebasing, dirty bool
-	head                            string   // checked-out branch, "" when detached
-	err                             string   // git-spice failed to list branches
-	branches                        []branch // tops of stacks first, trunk last
+	loaded, inited, rebasing, dirty, remote bool
+	head                                    string   // checked-out branch, "" when detached
+	err                                     string   // git-spice failed to list branches
+	branches                                []branch // tops of stacks first, trunk last
 }
 
 func out(name string, args ...string) (string, error) {
@@ -58,6 +58,8 @@ func load() tea.Msg {
 	s.head, _ = out("git", "branch", "--show-current")
 	changes, _ := out("git", "status", "--porcelain")
 	s.dirty = changes != ""
+	remotes, _ := out("git", "remote")
+	s.remote = remotes != ""
 	dirs, _ := out("git", "rev-parse", "--git-path", "rebase-merge", "--git-path", "rebase-apply")
 	for _, d := range strings.Split(dirs, "\n") {
 		if _, err := os.Stat(d); err == nil {
@@ -131,6 +133,9 @@ func suggest(s state) []hint {
 			{"rbc", "rebase paused: resolve and stage the conflicts, then continue"},
 			{"rba", "or abort the rebase"},
 		}
+	case !s.inited && !s.remote:
+		// Setup signs in against the remote and fails without one.
+		return []hint{{"", "no git remote yet: add one before setting up git-spice"}}
 	case !s.inited:
 		return []hint{{"i", "git-spice is not set up in this repository"}}
 	}
@@ -167,8 +172,11 @@ func suggest(s state) []hint {
 	if len(restack) > 0 {
 		hs = append(hs, hint{"sr", "needs restack: " + strings.Join(restack, ", ")})
 	}
-	if len(submit) > 0 {
+	switch {
+	case len(submit) > 0 && s.remote:
 		hs = append(hs, hint{"p", "unpublished commits: " + strings.Join(submit, ", ")})
+	case len(submit) > 0:
+		hs = append(hs, hint{"", "unpublished commits, but no git remote to submit to: " + strings.Join(submit, ", ")})
 	}
 	switch {
 	case s.dirty && onTrunk:

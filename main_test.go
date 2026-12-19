@@ -45,9 +45,12 @@ func TestSuggest(t *testing.T) {
 		want []string
 	}{
 		{"rebase wins", state{loaded: true, inited: true, rebasing: true, branches: bs}, []string{"rbc", "rba"}},
-		{"not set up", state{loaded: true}, []string{"i"}},
+		{"not set up", state{loaded: true, remote: true}, []string{"i"}},
+		// Setup and submit both need a remote: say so instead of suggesting a key that fails.
+		{"not set up, no remote", state{loaded: true}, []string{""}},
+		{"nowhere to submit", state{loaded: true, inited: true, head: "feat-b", branches: bs}, []string{"Y", "sr", ""}},
 		// "other" needs a restack and a submit too, but is not in this stack.
-		{"stack work", state{loaded: true, inited: true, dirty: true, head: "feat-b", branches: bs}, []string{"Y", "sr", "p", "cc"}},
+		{"stack work", state{loaded: true, inited: true, remote: true, dirty: true, head: "feat-b", branches: bs}, []string{"Y", "sr", "p", "cc"}},
 		{"untracked branch", state{loaded: true, inited: true, head: "loose", branches: bs[3:]}, []string{"t"}},
 		{"clean", state{loaded: true, inited: true, head: "main", branches: []branch{{Name: "main", Current: true}}}, []string{"n"}},
 	}
@@ -55,7 +58,7 @@ func TestSuggest(t *testing.T) {
 		var got []string
 		for _, h := range suggest(c.s) {
 			got = append(got, h.keys)
-			if bound(h.keys) == nil {
+			if h.keys != "" && bound(h.keys) == nil {
 				t.Errorf("%s: suggested %q, which no action is bound to", c.name, h.keys)
 			}
 		}
