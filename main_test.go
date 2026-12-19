@@ -1,0 +1,129 @@
+package main
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+)
+
+// feat-b is checked out; "other" is a second stack on trunk.
+const sample = `
+{"name":"feat-c","down":{"name":"feat-b"},"commits":[{"sha":"1","subject":"c"}]}
+{"name":"main","ups":[{"name":"feat-a"},{"name":"other"}]}
+{"name":"feat-b","current":true,"down":{"name":"feat-a","needsRestack":true},"ups":[{"name":"feat-c"}],"commits":[{"sha":"2","subject":"b"}],"change":{"id":"#2","url":"u","status":"open"},"push":{"ahead":1,"behind":0,"needsPush":true}}
+{"name":"other","down":{"name":"main","needsRestack":true},"commits":[{"sha":"3","subject":"o"}]}
+{"name":"feat-a","down":{"name":"main"},"ups":[{"name":"feat-b"}],"change":{"id":"#1","url":"u","status":"merged"}}
+`
+
+func TestTree(t *testing.T) {
+	bs, err := tree(sample)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type row struct {
+		name    string
+		depth   int
+		inStack bool
+	}
+	var got []row
+	for _, b := range bs {
+		got = append(got, row{b.Name, b.depth, b.inStack})
+	}
+	want := []row{{"feat-c", 3, true}, {"feat-b", 2, true}, {"feat-a", 1, true}, {"other", 1, false}, {"main", 0, false}}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func TestSuggest(t *testing.T) {
+	bs, _ := tree(sample)
+	cases := []struct {
+		name string
+		s    state
+		want []string
+	}{
+		{"rebase wins", state{loaded: true, inited: true, rebasing: true, branches: bs}, []string{"rbc", "rba"}},
+		{"not set up", state{loaded: true}, []string{"i"}},
+		// "other" needs a restack and a submit too, but is not in this stack.
+		{"stack work", state{loaded: true, inited: true, dirty: true, head: "feat-b", branches: bs}, []string{"Y", "sr", "p", "cc"}},
+		{"untracked branch", state{loaded: true, inited: true, head: "loose", branches: bs[3:]}, []string{"t"}},
+		{"clean", state{loaded: true, inited: true, head: "main", branches: []branch{{Name: "main", Current: true}}}, []string{"n"}},
+	}
+	for _, c := range cases {
+		var got []string
+		for _, h := range suggest(c.s) {
+			got = append(got, h.keys)
+			if bound(h.keys) == nil {
+				t.Errorf("%s: suggested %q, which no action is bound to", c.name, h.keys)
+			}
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestLine(t *testing.T) {
+	for keys, want := range map[string]string{
+		"br":  "git-spice branch restack --branch feat-a",
+		"bc":  "git-spice branch create --target feat-a",
+		"bco": "git-spice branch checkout -- feat-a",
+		"ss":  "git-spice stack submit", // takes no branch: stays on the checked-out one
+	} {
+		if got := bound(keys).line("feat-a"); got != want {
+			t.Errorf("%s: got %q, want %q", keys, got, want)
+		}
+	}
+	if got := bound("br").line(""); got != "git-spice branch restack" {
+		t.Errorf("no selection: got %q", got)
+	}
+	// Aimed actions run as argv split on spaces, so they must be plain words.
+	for _, a := range actions {
+		if a.target != "" && strings.ContainsAny(a.sh, `'"$;&|`) {
+			t.Errorf("%s takes a branch but %q needs a shell", a.keys, a.sh)
+		}
+	}
+}
+
+func TestSelectionSurvivesRefresh(t *testing.T) {
+	bs, _ := tree(sample)
+	refresh := state{loaded: true, inited: true, branches: bs}
+	var m tea.Model = model{follow: true}
+	m, _ = m.Update(refresh)
+	if got := m.(model).target(); got != "" {
+		t.Errorf("before any move: aimed at %q, want the checked-out branch", got)
+	}
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+	m, _ = m.Update(refresh) // one that was already in flight when the user moved
+	if got := m.(model).target(); got != "feat-a" {
+		t.Errorf("after moving down and a refresh: aimed at %q, want feat-a", got)
+	}
+	m, _ = m.Update(doneMsg{})
+	m, _ = m.Update(refresh)
+	if got := m.(model).target(); got != "" {
+		t.Errorf("after a command: still aimed at %q", got)
+	}
+}
+
+func TestPress(t *testing.T) {
+	seen := map[string]bool{}
+	for _, a := range actions {
+		if seen[a.keys] {
+			t.Errorf("%q is bound twice", a.keys)
+		}
+		seen[a.keys] = true
+	}
+	// "bc" is complete but also a prefix of "bco": it has to wait for enter.
+	typed, a := press("b", "c")
+	if typed != "bc" || a != nil {
+		t.Errorf(`press("b","c") = %q, %v; want pending "bc"`, typed, a)
+	}
+	if typed, a = press("bc", "o"); typed != "" || a == nil || a.sh != "git-spice branch checkout" {
+		t.Errorf(`press("bc","o") = %q, %v; want branch checkout`, typed, a)
+	}
+	if typed, a = press("b", "z"); typed != "" || a != nil {
+		t.Errorf(`press("b","z") = %q, %v; want reset`, typed, a)
+	}
+}

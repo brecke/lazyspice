@@ -1,0 +1,546 @@
+// lazyspice is a keyboard front-end for git-spice. It never reimplements a
+// command: every action hands the terminal to the real one, so git-spice's own
+// prompts, editors and conflict messages keep working.
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+)
+
+// branch is one object of `git-spice log long --json`.
+type branch struct {
+	Name     string
+	Current  bool
+	Worktree string // set when checked out in another worktree
+	Down     *struct {
+		Name         string
+		NeedsRestack bool
+	}
+	Ups     []struct{ Name string }
+	Commits []struct{ Subject string }
+	Change  *struct{ ID, Status string }
+	Push    *struct {
+		Ahead, Behind int
+		NeedsPush     bool
+	}
+
+	depth   int  // distance from trunk
+	inStack bool // above or below the checked-out branch
+}
+
+type state struct {
+	loaded, inited, rebasing, dirty bool
+	head                            string   // checked-out branch, "" when detached
+	err                             string   // git-spice failed to list branches
+	branches                        []branch // tops of stacks first, trunk last
+}
+
+func out(name string, args ...string) (string, error) {
+	b, err := exec.Command(name, args...).Output()
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && len(ee.Stderr) > 0 {
+		err = errors.New(strings.TrimSpace(string(ee.Stderr)))
+	}
+	return strings.TrimSpace(string(b)), err
+}
+
+func load() tea.Msg {
+	s := state{loaded: true}
+	s.head, _ = out("git", "branch", "--show-current")
+	changes, _ := out("git", "status", "--porcelain")
+	s.dirty = changes != ""
+	dirs, _ := out("git", "rev-parse", "--git-path", "rebase-merge", "--git-path", "rebase-apply")
+	for _, d := range strings.Split(dirs, "\n") {
+		if _, err := os.Stat(d); err == nil {
+			s.rebasing = true
+		}
+	}
+	// Check first: `git-spice log` silently initializes an uninitialized repo.
+	if _, err := out("git", "show-ref", "--verify", "--quiet", "refs/spice/data"); err != nil {
+		return s
+	}
+	s.inited = true
+	raw, err := out("git-spice", "--no-prompt", "log", "long", "--all", "--cr-status", "--json")
+	if err == nil {
+		s.branches, err = tree(raw)
+	}
+	if err != nil {
+		s.err = err.Error()
+	}
+	return s
+}
+
+// tree orders git-spice's unordered JSON stream the way `git-spice log` draws
+// it: every branch above the branch it is stacked on, trunk last.
+func tree(raw string) ([]branch, error) {
+	byName := map[string]*branch{}
+	var trunks []*branch
+	var cur *branch
+	for dec := json.NewDecoder(strings.NewReader(raw)); dec.More(); {
+		b := new(branch)
+		if err := dec.Decode(b); err != nil {
+			return nil, err
+		}
+		byName[b.Name] = b
+		if b.Down == nil {
+			trunks = append(trunks, b)
+		}
+		if b.Current {
+			cur = b
+		}
+	}
+	below := map[string]bool{} // the checked-out branch and everything under it, except trunk
+	for b := cur; b != nil && b.Down != nil; b = byName[b.Down.Name] {
+		below[b.Name] = true
+	}
+	var ordered []branch
+	var walk func(b *branch, depth int, above bool)
+	walk = func(b *branch, depth int, above bool) {
+		b.depth, b.inStack = depth, above || b.Current || below[b.Name]
+		for _, up := range b.Ups {
+			if u := byName[up.Name]; u != nil {
+				walk(u, depth+1, above || b.Current)
+			}
+		}
+		ordered = append(ordered, *b)
+	}
+	for _, t := range trunks {
+		walk(t, 0, false)
+	}
+	return ordered, nil
+}
+
+type hint struct{ keys, text string }
+
+// suggest proposes the next actions for the current repository state.
+func suggest(s state) []hint {
+	switch {
+	case !s.loaded:
+		return nil
+	case s.rebasing:
+		return []hint{
+			{"rbc", "rebase paused: resolve and stage the conflicts, then continue"},
+			{"rba", "or abort the rebase"},
+		}
+	case !s.inited:
+		return []hint{{"i", "git-spice is not set up in this repository"}}
+	}
+	var hs []hint
+	var merged, restack, submit []string
+	tracked, onTrunk, sync := false, false, "y"
+	for _, b := range s.branches {
+		if b.Current {
+			tracked, onTrunk = true, b.Down == nil
+		}
+		if b.Change != nil && b.Change.Status == "merged" {
+			merged = append(merged, b.Change.ID)
+			if b.inStack {
+				sync = "Y" // this stack lost a branch: publish what is left too
+			}
+			continue
+		}
+		if !b.inStack || b.Down == nil {
+			continue
+		}
+		if b.Down.NeedsRestack {
+			restack = append(restack, b.Name)
+		}
+		if len(b.Commits) > 0 && (b.Change == nil || b.Push != nil && b.Push.NeedsPush) {
+			submit = append(submit, b.Name)
+		}
+	}
+	if len(merged) > 0 {
+		hs = append(hs, hint{sync, strings.Join(merged, ", ") + " merged: sync trunk and drop merged branches"})
+	}
+	if !tracked && s.head != "" {
+		hs = append(hs, hint{"t", s.head + " is not tracked: make it the first PR of a stack"})
+	}
+	if len(restack) > 0 {
+		hs = append(hs, hint{"sr", "needs restack: " + strings.Join(restack, ", ")})
+	}
+	if len(submit) > 0 {
+		hs = append(hs, hint{"p", "unpublished commits: " + strings.Join(submit, ", ")})
+	}
+	switch {
+	case s.dirty && onTrunk:
+		hs = append(hs, hint{"n", "uncommitted changes on trunk: start a branch for them"})
+	case s.dirty && tracked:
+		hs = append(hs, hint{"cc", "commit staged changes (ca amends); branches above restack automatically"})
+	case len(hs) == 0 && tracked:
+		hs = append(hs, hint{"n", "all in sync: start the next PR above " + s.head})
+	}
+	return hs
+}
+
+// action.target is how the command takes a branch other than the checked-out
+// one: a flag, or "--" for a positional argument. Empty when it cannot.
+type action struct{ keys, sh, desc, target string }
+
+// actions is the whole keymap. Single keys are the workflow from the global
+// mise file, which stays the single source of truth for those; the rest are
+// git-spice's own shorthands, so what you type here also works as `gs <keys>`.
+var actions = []action{
+	{"i", "mise run --global stack:setup", "set up git-spice and GitHub auth", ""},
+	{"t", "mise run --global stack:start", "track this branch as the first PR", ""},
+	{"n", `printf 'New branch name: '; read -r name && [ -n "$name" ] && mise run --global stack:next "$name"`, "next PR: new branch above this one", ""},
+	{"p", "mise run --global stack:submit", "publish: restack, then submit the stack", ""},
+	{"y", "mise run --global stack:sync", "sync after a merge on GitHub", ""},
+	{"Y", "mise run --global stack:sync-and-submit", "sync, then submit what is left", ""},
+	{"m", "mise run --global stack:merge", "merge the bottom PR", ""},
+	{"u", "git-spice up", "check out the branch above", ""},
+	{"d", "git-spice down", "check out the branch below", ""},
+	{"U", "git-spice top", "check out the top of the stack", ""},
+	{"D", "git-spice bottom", "check out the bottom of the stack", ""},
+
+	{"bc", "git-spice branch create", "commit staged changes to a new branch", "--target"},
+	{"bco", "git-spice branch checkout", "pick a branch to check out", "--"},
+	{"btr", "git-spice branch track", "track a branch", ""},
+	{"buntr", "git-spice branch untrack", "forget a tracked branch", "--"},
+	{"bd", "git-spice branch delete", "delete branches", "--"},
+	{"bfo", "git-spice branch fold", "merge a branch into its base", "--branch"},
+	{"bsp", "git-spice branch split", "split a branch on commits", "--branch"},
+	{"bsq", "git-spice branch squash", "squash a branch into one commit", "--branch"},
+	{"be", "git-spice branch edit", "edit the commits in a branch", ""},
+	// Not aimed: git-spice reads a single argument as the new name of the checked-out branch.
+	{"brn", "git-spice branch rename", "rename a branch", ""},
+	{"br", "git-spice branch restack", "restack this branch only", "--branch"},
+	{"bon", "git-spice branch onto", "move only this branch onto another", "--branch"},
+	{"bdi", "git-spice branch diff", "diff a branch against its base", "--branch"},
+	// The merges stay on the checked-out branch: their --branch splits names on commas.
+	{"bm", "git-spice branch merge", "merge a branch into trunk", ""},
+	{"bs", "git-spice branch submit", "submit this branch only", "--branch"},
+
+	{"uss", "git-spice upstack submit", "submit this branch and those above", "--branch"},
+	{"usr", "git-spice upstack restack", "restack this branch and those above", "--branch"},
+	{"uso", "git-spice upstack onto", "move this branch and those above onto another", "--branch"},
+	{"usd", "git-spice upstack delete", "delete all branches above this one", ""},
+
+	{"dstr", "git-spice downstack track", "track all untracked branches below", ""},
+	{"dss", "git-spice downstack submit", "submit this branch and those below", "--branch"},
+	{"dsm", "git-spice downstack merge", "merge this branch and those below", ""},
+	{"dse", "git-spice downstack edit", "reorder the branches below", "--branch"},
+	{"dsr", "git-spice downstack restack", "restack this branch and those below", "--branch"},
+
+	{"ss", "git-spice stack submit", "submit the whole stack", ""},
+	{"sm", "git-spice stack merge", "merge the whole stack", ""},
+	{"sr", "git-spice stack restack", "restack the whole stack", "--branch"},
+	{"se", "git-spice stack edit", "reorder the branches in the stack", "--branch"},
+	{"sd", "git-spice stack delete", "delete all branches in the stack", ""},
+
+	{"cc", "git-spice commit create", "commit staged changes, restack above", ""},
+	{"ca", "git-spice commit amend", "amend the last commit, restack above", ""},
+	{"csp", "git-spice commit split", "split the last commit", ""},
+	{"cf", "git-spice commit fixup", "fix up a commit below", ""},
+	{"cp", "git-spice commit pick", "cherry-pick a commit", ""},
+
+	{"rs", "git-spice repo sync", "pull trunk, delete merged branches", ""},
+	{"rr", "git-spice repo restack", "restack all tracked branches", ""},
+
+	{"rbc", "git-spice rebase continue", "continue an interrupted operation", ""},
+	{"rba", "git-spice rebase abort", "abort an interrupted operation", ""},
+}
+
+func bound(keys string) *action {
+	for i := range actions {
+		if actions[i].keys == keys {
+			return &actions[i]
+		}
+	}
+	return nil
+}
+
+// line is the command as shown and run, aimed at sel when it can take a branch.
+func (a action) line(sel string) string {
+	if a.target == "" || sel == "" {
+		return a.sh
+	}
+	return a.sh + " " + a.target + " " + sel
+}
+
+// quiet actions return to the UI without a pause when they succeed.
+var quiet = map[string]bool{"u": true, "d": true, "U": true, "D": true}
+
+func matches(prefix string) (ms []action) {
+	for _, a := range actions {
+		if strings.HasPrefix(a.keys, prefix) {
+			ms = append(ms, a)
+		}
+	}
+	return ms
+}
+
+// press adds a key to the typed shorthand. It returns the action to run once
+// the shorthand names exactly one, else the new buffer ("" when nothing matches).
+func press(typed, key string) (string, *action) {
+	typed += key
+	ms := matches(typed)
+	switch {
+	case len(ms) == 0:
+		return "", nil
+	case len(ms) == 1 && ms[0].keys == typed:
+		return "", &ms[0]
+	}
+	return typed, nil
+}
+
+// wrapper echoes the command, runs it on the real terminal and keeps its
+// output on screen until the user has read it.
+const wrapper = `d=$1 quiet=$2; shift 2
+printf '\033[1m$ %s\033[0m\n' "$d"
+"$@"; st=$?
+[ "$st" -eq 0 ] && [ -n "$quiet" ] && exit 0
+printf '\n[exit %s] press enter to return to lazyspice ' "$st"; read -r _`
+
+type doneMsg struct{}
+
+// run takes argv rather than a script so branch names never reach a shell parser.
+func run(display string, quiet bool, argv ...string) tea.Cmd {
+	q := ""
+	if quiet {
+		q = "1"
+	}
+	c := exec.Command("sh", append([]string{"-c", wrapper, "lazyspice", display, q}, argv...)...)
+	return tea.ExecProcess(c, func(error) tea.Msg { return doneMsg{} })
+}
+
+func (a action) run(sel string) tea.Cmd {
+	if a.target == "" || sel == "" {
+		return run(a.sh, quiet[a.keys], "sh", "-c", a.sh)
+	}
+	return run(a.line(sel), quiet[a.keys], append(strings.Fields(a.sh), a.target, sel)...)
+}
+
+type model struct {
+	s      state
+	cursor int
+	follow bool   // cursor tracks the checked-out branch until the user moves it
+	typed  string // shorthand typed so far
+	w, h   int
+}
+
+func (m model) Init() tea.Cmd { return load }
+
+// target is the branch the user moved the cursor to, unless that is the
+// checked-out one. A cursor that merely landed somewhere aims at nothing.
+func (m model) target() string {
+	if !m.follow && m.cursor < len(m.s.branches) && !m.s.branches[m.cursor].Current {
+		return m.s.branches[m.cursor].Name
+	}
+	return ""
+}
+
+func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.w, m.h = msg.Width, msg.Height
+	case doneMsg:
+		m.follow = true
+		return m, load
+	case tea.FocusMsg:
+		return m, load
+	case state:
+		// A refresh can land after the user moved: keep their selection by name,
+		// or a command meant for it would hit the checked-out branch instead.
+		sel := ""
+		if m.cursor < len(m.s.branches) {
+			sel = m.s.branches[m.cursor].Name
+		}
+		m.s = msg
+		cur, same := 0, -1
+		for i, b := range msg.branches {
+			if b.Current {
+				cur = i
+			}
+			if b.Name == sel {
+				same = i
+			}
+		}
+		if m.follow = m.follow || same < 0; m.follow {
+			m.cursor = cur
+		} else {
+			m.cursor = same
+		}
+	case tea.KeyPressMsg:
+		k := msg.String()
+		switch {
+		case k == "ctrl+c", k == "q" && m.typed == "":
+			return m, tea.Quit
+		case k == "ctrl+r":
+			return m, load
+		case k == "esc":
+			m.typed = ""
+		case k == "enter" && m.typed != "":
+			a := bound(m.typed)
+			m.typed = ""
+			if a != nil {
+				return m, a.run(m.target())
+			}
+		case k == "enter":
+			if m.cursor < len(m.s.branches) {
+				name := m.s.branches[m.cursor].Name
+				return m, run("git-spice branch checkout "+name, true, "git-spice", "branch", "checkout", name)
+			}
+		case m.typed == "" && (k == "j" || k == "down"):
+			m.cursor, m.follow = max(0, min(m.cursor+1, len(m.s.branches)-1)), false
+		case m.typed == "" && (k == "k" || k == "up"):
+			m.cursor, m.follow = max(0, m.cursor-1), false
+		case len(k) == 1:
+			var a *action
+			if m.typed, a = press(m.typed, k); a != nil {
+				return m, a.run(m.target())
+			}
+		}
+	}
+	return m, nil
+}
+
+var (
+	accent = lipgloss.NewStyle().Foreground(lipgloss.Color("6")).Bold(true)
+	warn   = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
+	dim    = lipgloss.NewStyle().Faint(true)
+	title  = lipgloss.NewStyle().Bold(true)
+	pane   = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(0, 1)
+)
+
+func row(b branch, selected bool) string {
+	cursor, mark, name := "  ", "□ ", b.Name
+	if selected {
+		cursor = accent.Render("❯ ")
+	}
+	switch {
+	case b.Current:
+		mark, name = "■ ", accent.Render(name)
+	case !b.inStack:
+		name = dim.Render(name)
+	}
+	s := cursor + strings.Repeat("  ", b.depth) + mark + name
+	if b.Down != nil && b.Down.NeedsRestack {
+		s += warn.Render(" needs restack")
+	}
+	switch c := b.Change; {
+	case c != nil && c.Status == "merged":
+		s += warn.Render(" " + c.ID + " merged")
+	case c != nil:
+		s += dim.Render(strings.TrimRight(" "+c.ID+" "+c.Status, " "))
+	case b.Down != nil && len(b.Commits) > 0:
+		s += dim.Render(" not submitted")
+	}
+	if p := b.Push; p != nil && p.NeedsPush {
+		s += warn.Render(fmt.Sprintf(" ↑%d ↓%d", p.Ahead, p.Behind))
+	}
+	if b.Worktree != "" {
+		s += dim.Render(" ⌂ " + filepath.Base(b.Worktree))
+	}
+	return s
+}
+
+func (m model) stacks(rows int) []string {
+	switch {
+	case !m.s.loaded:
+		return []string{dim.Render("loading…")}
+	case !m.s.inited:
+		return []string{"git-spice is not set up here"}
+	case m.s.err != "":
+		return strings.Split(warn.Render(m.s.err), "\n")
+	}
+	var lines []string
+	start := max(0, m.cursor-rows+1) // scroll just enough to keep the cursor visible
+	for i := start; i < min(start+rows, len(m.s.branches)); i++ {
+		lines = append(lines, row(m.s.branches[i], i == m.cursor))
+	}
+	return lines
+}
+
+func (m model) keys() []string {
+	var lines []string
+	for _, a := range matches(m.typed) {
+		if m.typed == "" && len(a.keys) > 1 {
+			continue
+		}
+		keys := a.keys
+		if len(matches(a.keys)) > 1 {
+			keys += " ⏎" // also a prefix of longer shorthands: confirm with enter
+		}
+		line, desc := a.line(m.target()), a.desc
+		if line != a.sh {
+			desc += warn.Render(" → " + m.target()) // before the command, which a narrow pane clips
+		}
+		lines = append(lines, fmt.Sprintf("%s %s  %s", accent.Render(fmt.Sprintf("%-7s", keys)), desc, dim.Render(line)))
+	}
+	if m.typed == "" {
+		lines = append(lines, "", dim.Render("or type a git-spice shorthand:"),
+			"b… branch   us… upstack   ds… downstack   s… stack",
+			"c… commit   r… repo       rb… rebase")
+	}
+	return lines
+}
+
+// box renders a titled pane of exactly w×h cells, clipping instead of wrapping.
+func box(name string, lines []string, w, h int) string {
+	clip := lipgloss.NewStyle().MaxWidth(w - 4)
+	body := []string{title.Render(name)}
+	for _, l := range lines {
+		body = append(body, clip.Render(l))
+	}
+	return pane.Width(w).Height(h).MaxHeight(h).Render(strings.Join(body, "\n"))
+}
+
+func (m model) View() tea.View {
+	var next []string
+	sel := m.target()
+	// Suggestions describe the checked-out stack; one that takes a branch would miss it from here.
+	away := sel != "" && !m.s.branches[m.cursor].inStack
+	for _, h := range suggest(m.s) {
+		text := h.text
+		if a := bound(h.keys); away && a != nil && a.target != "" {
+			text += warn.Render(" (select a branch of this stack first)")
+		}
+		next = append(next, fmt.Sprintf("%s %s", accent.Render(fmt.Sprintf("%-4s", h.keys)), text))
+	}
+	if next == nil {
+		next = []string{dim.Render("nothing to suggest")}
+	}
+	left, bodyH := m.w*2/5, m.h-1
+	nextH := len(next) + 3
+	right := lipgloss.JoinVertical(lipgloss.Left,
+		box("Next", next, m.w-left, nextH),
+		box("Keys", m.keys(), m.w-left, bodyH-nextH))
+	footer := dim.Render(" j/k select · ⏎ check out · esc cancel · ctrl+r refresh · q quit")
+	switch {
+	case m.typed != "":
+		footer = " " + accent.Render(m.typed) + dim.Render("…  ⏎ run · esc cancel")
+	case sel != "":
+		footer = warn.Render(" commands that take a branch act on "+sel) + dim.Render(" · ⏎ check it out · q quit")
+	}
+	v := tea.NewView(lipgloss.JoinVertical(lipgloss.Left,
+		lipgloss.JoinHorizontal(lipgloss.Top, box("Stacks", m.stacks(bodyH-3), left, bodyH), right),
+		footer))
+	v.AltScreen, v.ReportFocus = true, true
+	return v
+}
+
+func main() {
+	for _, bin := range []string{"git", "git-spice"} {
+		if _, err := exec.LookPath(bin); err != nil {
+			fmt.Fprintln(os.Stderr, "lazyspice:", err)
+			os.Exit(1)
+		}
+	}
+	if _, err := out("git", "rev-parse", "--git-dir"); err != nil {
+		fmt.Fprintln(os.Stderr, "lazyspice: not a git repository")
+		os.Exit(1)
+	}
+	if _, err := tea.NewProgram(model{follow: true}).Run(); err != nil {
+		fmt.Fprintln(os.Stderr, "lazyspice:", err)
+		os.Exit(1)
+	}
+}

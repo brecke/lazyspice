@@ -1,0 +1,102 @@
+# lazyspice
+
+A terminal UI for [git-spice](https://abhinav.github.io/git-spice/), meant to sit next to lazygit: lazygit for worktrees, diffs and staging, lazyspice for the stack inside a worktree.
+
+It shows your stacks, suggests the next step, and runs git-spice commands from the keyboard. It never reimplements a command: the real one takes over the terminal, so git-spice's own prompts, editors and conflict messages work as usual.
+
+## Install
+
+Needs `git` and `git-spice` on your `PATH`, and Go 1.27 to build.
+
+With [mise](https://mise.jdx.dev/), from this folder:
+
+```sh
+mise trust && mise install   # once: installs the Go version pinned in mise.toml
+mise run install             # builds ~/.local/bin/lazyspice
+```
+
+Without mise:
+
+```sh
+go build -o ~/.local/bin/lazyspice .
+```
+
+Make sure `~/.local/bin` is on your `PATH`. Run `mise run install` again after pulling changes.
+
+### The single-key workflow needs your mise tasks
+
+The single keys `i` `t` `n` `p` `y` `Y` `m` run global mise tasks rather than git-spice directly, so the mise file stays the one place that defines your workflow:
+
+| Key | Runs | Purpose |
+|---|---|---|
+| `i` | `mise run --global stack:setup` | set up git-spice and GitHub auth |
+| `t` | `mise run --global stack:start` | track this branch as the first PR |
+| `n` | `mise run --global stack:next <name>` | next PR: new branch above this one (asks for the name) |
+| `p` | `mise run --global stack:submit` | restack, then submit the stack |
+| `y` | `mise run --global stack:sync` | sync after a merge on GitHub |
+| `Y` | `mise run --global stack:sync-and-submit` | sync, then submit what is left |
+| `m` | `mise run --global stack:merge` | merge the bottom PR |
+
+If a task is missing or renamed, that key fails with mise's error; everything else keeps working.
+
+## Use
+
+Run `lazyspice` inside a repository or worktree.
+
+- **Stacks** (left): every tracked branch, tops of stacks first and trunk last. `■` is the checked-out branch. Rows show `needs restack`, the PR and its status, `not submitted`, unpushed commits (`↑2 ↓0`) and `⌂ name` for a branch checked out in another worktree.
+- **Next** (top right): suggestions for the checked-out stack, each with the key to press.
+- **Keys** (bottom right): what you can press now, with the exact command it runs.
+
+After a command finishes, its output stays on screen until you press enter. The view refreshes after every command and when the terminal regains focus; `ctrl+r` refreshes by hand (needed in tmux unless `focus-events` is on).
+
+### Keys
+
+| Key | Action |
+|---|---|
+| `j` / `k` (or arrows) | move the cursor |
+| `⏎` | check out the selected branch |
+| `u⏎` `d⏎` `U` `D` | check out the branch above, below, top, bottom |
+| `esc` | cancel a half-typed shorthand |
+| `ctrl+r` | refresh |
+| `q` | quit |
+
+### Shorthands
+
+Everything else is git-spice's own shorthand: type `usr` and it runs `git-spice upstack restack`, the same as `gs usr` in a shell. Type the first letter to see the options:
+
+| Type | Family |
+|---|---|
+| `b…` | branch: `bc` create, `bco` checkout, `bd` delete, `br` restack, `bs` submit, `bon` onto, `bfo` fold, `bsq` squash, … |
+| `us…` | upstack: `uss` submit, `usr` restack, `uso` onto, `usd` delete |
+| `ds…` | downstack: `dss` submit, `dsr` restack, `dse` edit, `dstr` track, `dsm` merge |
+| `s…` | stack: `ss` submit, `sr` restack, `se` edit, `sd` delete, `sm` merge |
+| `c…` | commit: `cc` create, `ca` amend, `csp` split, `cf` fixup, `cp` pick |
+| `r…` | repo: `rs` sync, `rr` restack |
+| `rb…` | rebase: `rbc` continue, `rba` abort |
+
+A shorthand that is also the start of a longer one (`bc` and `bco`, `u` and `us…`) waits for enter. The Keys pane marks those with `⏎`.
+
+### Acting on another branch
+
+Move the cursor onto a branch other than the checked-out one and the shorthands that can take a branch run against it. The footer names the target, and each aimed row shows `→ branch` and the full command.
+
+| Passed as | Shorthands |
+|---|---|
+| `--branch <selected>` | `bfo` `bsp` `bsq` `br` `bon` `bdi` `bs`, `uss` `usr` `uso`, `dss` `dse` `dsr`, `sr` `se` |
+| `--target <selected>` | `bc` (new branch above the selected one) |
+| `-- <selected>` | `bco` `buntr` `bd` |
+
+Things to know:
+
+- Only a cursor you moved aims. After any command it returns to the checked-out branch.
+- The rest always act on the checked-out branch, whatever the cursor says: the single-key workflow, `ss`, `sd`, `usd`, `be`, `brn`, the merges and the commit commands. Those rows show no `→`.
+- git-spice may still move your checkout: restacking another branch leaves you on it when it actually rebases.
+- Suggestions describe the checked-out stack, not the selected one.
+
+## Develop
+
+```sh
+go test ./...
+```
+
+The whole program is `main.go`; the keymap is the `actions` table in it.
