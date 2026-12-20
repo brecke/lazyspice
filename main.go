@@ -194,7 +194,7 @@ func suggest(s state) []hint {
 		hs = append(hs, hint{sync, strings.Join(merged, ", ") + " merged: sync trunk and drop merged branches"})
 	}
 	if !tracked && s.head != "" {
-		hs = append(hs, hint{"t", s.head + " is not tracked: make it the first PR of a stack"})
+		hs = append(hs, hint{"t", s.head + " is not tracked: track it to make it part of a stack"})
 	}
 	if len(restack) > 0 {
 		hs = append(hs, hint{"sr", "needs restack: " + strings.Join(restack, ", ")})
@@ -220,17 +220,17 @@ func suggest(s state) []hint {
 // one: a flag, or "--" for a positional argument. Empty when it cannot.
 type action struct{ keys, sh, desc, target string }
 
-// actions is the whole keymap. Single keys are the workflow from the global
-// mise file, which stays the single source of truth for those; the rest are
-// git-spice's own shorthands, so what you type here also works as `gs <keys>`.
+// actions is the whole keymap. Single keys are the everyday workflow; the rest
+// are git-spice's own shorthands, so what you type here also works as `gs <keys>`.
 var actions = []action{
-	{"i", "mise run --global stack:setup", "set up git-spice and GitHub auth", ""},
-	{"t", "mise run --global stack:start", "track this branch as the first PR", ""},
-	{"n", `printf 'New branch name: '; read -r name && [ -n "$name" ] && mise run --global stack:next "$name"`, "next PR: new branch above this one", ""},
+	{"i", `{ git show-ref --verify --quiet refs/spice/data || git-spice repo init; } && { git-spice auth status || git-spice auth login; }`, "set up git-spice here and sign in", ""},
+	{"t", "git-spice branch track", "track this branch; git-spice guesses its base", ""},
+	{"n", `printf 'New branch name: '; read -r name && [ -n "$name" ] && git-spice branch create --no-commit -- "$name"`, "next PR: new branch above this one", ""},
 	// p runs this in a popup (askPublish), or from here when git-spice has to prompt.
-	{"p", "mise run --global stack:submit", "publish: restack, then submit the stack", ""},
-	{"y", "mise run --global stack:sync", "sync after a merge on GitHub", ""},
-	{"Y", "mise run --global stack:sync-and-submit", "sync, then submit what is left", ""},
+	{"p", "git-spice stack restack && git-spice stack submit", "publish: restack, then submit the stack", ""},
+	{"y", "git-spice repo sync --restack", "sync after a merge: update trunk, drop merged branches", ""},
+	// Sync can delete the checked-out branch: remember the top of the stack and return to it before submitting.
+	{"Y", `git-spice bottom --dry-run >/dev/null && top=$(git-spice top --dry-run) && git-spice repo sync --restack && { git show-ref --verify --quiet "refs/heads/$top" || { echo "No branches left in this stack."; exit 0; }; } && { git-spice bottom --dry-run >/dev/null 2>&1 || git-spice branch checkout "$top"; } && git-spice stack restack && git-spice stack submit`, "sync, then submit what is left", ""},
 	// m opens the merge menus (askMerge); the command is shown, never run from here.
 	{"m", "git-spice branch merge", "merge the bottom PR: pick how, then confirm", ""},
 	{"u", "git-spice up", "check out the branch above", ""},
@@ -457,7 +457,7 @@ func (m model) askMerge() (tea.Model, tea.Cmd) {
 						if c.key != "y" {
 							return m, nil
 						}
-						// The merge commands are an experiment, enabled per call as in the mise task.
+						// The merge commands are an experiment, enabled per call.
 						// --no-prompt: this menu was the confirmation, and git-spice cannot ask its own in the popup.
 						return m.startJob("Merging "+what, 0, "git", "-c", "spice.experiment.merge=true", "spice", "--no-prompt",
 							"branch", "merge", "--branch="+name, "--method="+method.label)
@@ -504,7 +504,7 @@ func (m model) startJob(title string, total int, argv ...string) (tea.Model, tea
 	// Its own process group: cancelling stops the whole pipeline, and nothing in it can read our keys.
 	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	c.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0") // git must fail, not ask for credentials behind the popup
-	m.job = job{title: title, total: total, started: time.Now()}
+	m.job = job{title: title, total: total, started: time.Now(), lines: []string{"$ " + strings.TrimPrefix(strings.Join(argv, " "), "sh -c ")}}
 	out, err := c.StdoutPipe()
 	if c.Stderr = c.Stdout; err == nil {
 		err = c.Start()
@@ -568,7 +568,7 @@ func (j job) view(w, rows int) string {
 			st = bad
 		case strings.HasPrefix(l, "WRN"):
 			st = warn
-		case strings.HasPrefix(l, "["): // mise echoing the task's command
+		case strings.HasPrefix(l, "$ "): // the command itself
 			st = dim
 		}
 		for _, part := range strings.Split(wrap.Render(l), "\n") {
@@ -602,11 +602,11 @@ func (m model) askPublish() (tea.Model, tea.Cmd) {
 			fresh = append(fresh, b.Name)
 		}
 	}
-	publish := func(m model, args ...string) (tea.Model, tea.Cmd) {
-		return m.startJob("Publishing the stack", total, append([]string{"mise", "run", "--global", "stack:submit"}, args...)...)
+	publish := func(m model, flags string) (tea.Model, tea.Cmd) {
+		return m.startJob("Publishing the stack", total, "sh", "-c", "git-spice --no-prompt stack restack && git-spice --no-prompt stack submit"+flags)
 	}
 	if len(fresh) == 0 {
-		return publish(m)
+		return publish(m, "")
 	}
 	m.menu = menu{
 		title: "No PR yet for " + strings.Join(fresh, ", ") + ": title and description?",
@@ -618,7 +618,7 @@ func (m model) askPublish() (tea.Model, tea.Cmd) {
 			if c.key == "w" {
 				return m, bound("p").run("")
 			}
-			return publish(m, "--", "--fill") // mise appends this to the task's last command, the submit
+			return publish(m, " --fill")
 		},
 	}
 	return m, nil

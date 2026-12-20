@@ -1,6 +1,0 @@
-[tools]
-go = "1.27"
-
-[tasks.install]
-description = "Build lazyspice into ~/.local/bin"
-run = "go build -o ~/.local/bin/lazyspice ."

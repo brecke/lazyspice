@@ -6,37 +6,15 @@ It shows your stacks, suggests the next step, and runs git-spice commands from t
 
 ## Install
 
-Needs `git` and `git-spice` on your `PATH`, and Go 1.27 to build.
+The only thing lazyspice needs at run time is [git-spice](https://abhinav.github.io/git-spice/start/install/), on your `PATH` under the name `git-spice`, next to `git`. Building it takes Go 1.27 or newer.
 
-With [mise](https://mise.jdx.dev/), from this folder:
-
-```sh
-mise trust && mise install   # once: installs the Go version pinned in mise.toml
-mise run install             # builds ~/.local/bin/lazyspice
-```
-
-Without mise:
+From this folder:
 
 ```sh
 go build -o ~/.local/bin/lazyspice .
 ```
 
-Make sure `~/.local/bin` is on your `PATH`. Run `mise run install` again after pulling changes.
-
-### The single-key workflow needs your mise tasks
-
-The single keys `i` `t` `n` `p` `y` `Y` run global mise tasks rather than git-spice directly, so the mise file stays the one place that defines your workflow:
-
-| Key | Runs | Purpose |
-|---|---|---|
-| `i` | `mise run --global stack:setup` | set up git-spice and GitHub auth |
-| `t` | `mise run --global stack:start` | track this branch as the first PR |
-| `n` | `mise run --global stack:next <name>` | next PR: new branch above this one (asks for the name) |
-| `p` | `mise run --global stack:submit` | restack, then submit the stack |
-| `y` | `mise run --global stack:sync` | sync after a merge on GitHub |
-| `Y` | `mise run --global stack:sync-and-submit` | sync, then submit what is left |
-
-If a task is missing or renamed, that key fails with mise's error; everything else keeps working.
+Make sure `~/.local/bin` is on your `PATH`. Run the same command again after pulling changes.
 
 ## Use
 
@@ -59,6 +37,22 @@ After a command finishes, its output stays on screen until you press enter. The 
 | `ctrl+r` | refresh |
 | `q` | quit |
 
+### Workflow keys
+
+The everyday path through a stack, one key each:
+
+| Key | Runs | Purpose |
+|---|---|---|
+| `i` | `git-spice repo init`, then `git-spice auth login` if you are not signed in | set up git-spice in this repository |
+| `t` | `git-spice branch track` | track a branch made outside git-spice; its base is guessed |
+| `n` | `git-spice branch create --no-commit <name>` | next PR: new branch above this one (asks for the name) |
+| `p` | `git-spice stack restack && git-spice stack submit` | publish the stack, see [Publishing](#publishing) |
+| `y` | `git-spice repo sync --restack` | after a merge: update trunk, drop merged branches, restack |
+| `Y` | the same sync, then restack and submit | sync, then publish what is left of the stack |
+| `m` | `git-spice branch merge` | merge the bottom PR, see [Merging](#merging) |
+
+`Y` remembers the top of the stack first, because the sync can delete the branch you are on, and returns to it before submitting.
+
 ### Worktrees
 
 git-spice's stacks belong to the repository, so every worktree shows all of them; the `⌂` markers say where each branch is checked out. Git will not check out a branch that another worktree holds, so `⏎` on such a branch moves lazyspice into that worktree instead: the title changes and every command now runs there. Your shell stays where it was when you quit.
@@ -73,8 +67,6 @@ git-spice cannot ask questions inside the popup, and it asks for a title and des
 
 - `f` fills them from the commit messages (`--fill`) and stays in the popup.
 - `w` hands the terminal to git-spice so you can write them, as `ss` does.
-
-The fill option appends `--fill` to your `stack:submit` task, so that task has to end with the `git-spice stack submit` command.
 
 ### Merging
 

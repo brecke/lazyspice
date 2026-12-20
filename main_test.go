@@ -196,7 +196,7 @@ func TestPublishAsksAboutNewPRs(t *testing.T) {
 func TestJob(t *testing.T) {
 	started, _ := model{}.startJob("t", 4, "sh", "-c", `echo "INF a: restacked on main"; echo "ERR boom" >&2; echo "INF Created #1: url"; exit 3`)
 	m := drain(started)
-	if m.job.err == nil || m.job.steps != 2 || !slices.Equal(m.job.lines, []string{"INF a: restacked on main", "ERR boom", "INF Created #1: url"}) {
+	if m.job.err == nil || m.job.steps != 2 || !slices.Equal(m.job.lines[1:], []string{"INF a: restacked on main", "ERR boom", "INF Created #1: url"}) {
 		t.Errorf("got err %v, %d steps, lines %q; want a failure, 2 steps and both streams in order", m.job.err, m.job.steps, m.job.lines)
 	}
 
@@ -208,7 +208,7 @@ func TestJob(t *testing.T) {
 		t.Error("q did something while a job was running")
 	}
 	started, _ = started.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
-	if m = drain(started); m.job.err == nil || !slices.Equal(m.job.lines, []string{"started", "WRN cancelled with ctrl+c"}) {
+	if m = drain(started); m.job.err == nil || !slices.Equal(m.job.lines[1:], []string{"started", "WRN cancelled with ctrl+c"}) {
 		t.Errorf("after ctrl+c: err %v, lines %q; want it killed after its first line", m.job.err, m.job.lines)
 	}
 	if closed, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter}); closed.(model).job.title != "" {
