@@ -43,7 +43,7 @@ If a task is missing or renamed, that key fails with mise's error; everything el
 
 Run `lazyspice` inside a repository or worktree.
 
-- **Stacks** (left): every tracked branch, tops of stacks first and trunk last. `■` is the checked-out branch. Rows show `needs restack`, the PR and its status, `not submitted`, unpushed commits (`↑2 ↓0`) and `⌂ name` for a branch checked out in another worktree.
+- **Stacks** (left): every tracked branch, tops of stacks first and trunk last. `■` is the checked-out branch. Rows show `needs restack`, the PR and its status, `not submitted`, unpushed commits (`↑2 ↓0`) and `⌂ name` for a branch checked out in another worktree. Each branch lists its own commits below it, newest first. Colors follow your terminal theme: the checked-out branch is cyan and its stack bold, other stacks are dimmed; PRs are green when open, magenta when merged, red when closed; yellow marks what needs attention and red what is broken.
 - **Next** (top right): suggestions for the checked-out stack, each with the key to press.
 - **Keys** (bottom right): what you can press now, with the exact command it runs.
 

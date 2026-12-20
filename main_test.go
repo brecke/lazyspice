@@ -110,6 +110,24 @@ func TestSelectionSurvivesRefresh(t *testing.T) {
 	}
 }
 
+func TestScroll(t *testing.T) {
+	lines := strings.Split("0123456789", "")
+	for _, c := range []struct {
+		top, bottom, rows int
+		want              string
+	}{
+		{0, 2, 4, "0123"}, // already visible: no scrolling
+		{7, 9, 4, "6789"}, // scrolled just far enough to show the last commit
+		{3, 9, 4, "3456"}, // taller than the window: the branch row stays
+		{2, 2, 20, "0123456789"},
+		{5, 6, 0, ""}, // before the terminal reports its size
+	} {
+		if got := strings.Join(scroll(lines, c.top, c.bottom, c.rows), ""); got != c.want {
+			t.Errorf("scroll(%d, %d, rows %d) = %q, want %q", c.top, c.bottom, c.rows, got, c.want)
+		}
+	}
+}
+
 func TestPress(t *testing.T) {
 	seen := map[string]bool{}
 	for _, a := range actions {

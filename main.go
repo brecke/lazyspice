@@ -26,7 +26,7 @@ type branch struct {
 		NeedsRestack bool
 	}
 	Ups     []struct{ Name string }
-	Commits []struct{ Subject string }
+	Commits []struct{ SHA, Subject string }
 	Change  *struct{ ID, Status string }
 	Push    *struct {
 		Ahead, Behind int
@@ -303,10 +303,11 @@ func press(typed, key string) (string, *action) {
 // wrapper echoes the command, runs it on the real terminal and keeps its
 // output on screen until the user has read it.
 const wrapper = `d=$1 quiet=$2; shift 2
-printf '\033[1m$ %s\033[0m\n' "$d"
+printf '\033[1;36m$ %s\033[0m\n' "$d"
 "$@"; st=$?
 [ "$st" -eq 0 ] && [ -n "$quiet" ] && exit 0
-printf '\n[exit %s] press enter to return to lazyspice ' "$st"; read -r _`
+c=32; [ "$st" -eq 0 ] || c=31
+printf '\n\033[%sm[exit %s]\033[0m press enter to return to lazyspice ' "$c" "$st"; read -r _`
 
 type doneMsg struct{}
 
@@ -411,12 +412,22 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func fg(ansi string) lipgloss.Style { return lipgloss.NewStyle().Foreground(lipgloss.Color(ansi)) }
+
+// The 16 ANSI colors only, so the palette follows the terminal's theme.
 var (
-	accent = lipgloss.NewStyle().Foreground(lipgloss.Color("6")).Bold(true)
-	warn   = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
+	accent = fg("6").Bold(true)  // keys, cursor, checked-out branch
+	title  = fg("12").Bold(true) // pane titles
+	warn   = fg("3")             // needs your attention
+	bad    = fg("1")             // broken or blocked
+	hash   = fg("3")             // commit hashes, as in git log
+	place  = fg("12")            // another worktree
+	strong = lipgloss.NewStyle().Bold(true)
 	dim    = lipgloss.NewStyle().Faint(true)
-	title  = lipgloss.NewStyle().Bold(true)
 	pane   = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(0, 1)
+
+	// PR states in GitHub's colors.
+	prStyle = map[string]lipgloss.Style{"open": fg("2"), "merged": fg("5"), "closed": bad}
 )
 
 func row(b branch, selected bool) string {
@@ -426,8 +437,10 @@ func row(b branch, selected bool) string {
 	}
 	switch {
 	case b.Current:
-		mark, name = "■ ", accent.Render(name)
-	case !b.inStack:
+		mark, name = accent.Render("■ "), accent.Render(name)
+	case b.inStack:
+		name = strong.Render(name)
+	default:
 		name = dim.Render(name)
 	}
 	s := cursor + strings.Repeat("  ", b.depth) + mark + name
@@ -435,10 +448,12 @@ func row(b branch, selected bool) string {
 		s += warn.Render(" needs restack")
 	}
 	switch c := b.Change; {
-	case c != nil && c.Status == "merged":
-		s += warn.Render(" " + c.ID + " merged")
 	case c != nil:
-		s += dim.Render(strings.TrimRight(" "+c.ID+" "+c.Status, " "))
+		st, ok := prStyle[c.Status]
+		if !ok {
+			st = dim // status unknown: not signed in, or the forge did not answer
+		}
+		s += st.Render(strings.TrimRight(" "+c.ID+" "+c.Status, " "))
 	case b.Down != nil && len(b.Commits) > 0:
 		s += dim.Render(" not submitted")
 	}
@@ -446,7 +461,7 @@ func row(b branch, selected bool) string {
 		s += warn.Render(fmt.Sprintf(" ↑%d ↓%d", p.Ahead, p.Behind))
 	}
 	if b.Worktree != "" {
-		s += dim.Render(" ⌂ " + filepath.Base(b.Worktree))
+		s += place.Render(" ⌂ " + filepath.Base(b.Worktree))
 	}
 	return s
 }
@@ -458,14 +473,37 @@ func (m model) stacks(rows int) []string {
 	case !m.s.inited:
 		return []string{"git-spice is not set up here"}
 	case m.s.err != "":
-		return strings.Split(warn.Render(m.s.err), "\n")
+		return strings.Split(bad.Render(m.s.err), "\n")
 	}
 	var lines []string
-	start := max(0, m.cursor-rows+1) // scroll just enough to keep the cursor visible
-	for i := start; i < min(start+rows, len(m.s.branches)); i++ {
-		lines = append(lines, row(m.s.branches[i], i == m.cursor))
+	top, bottom := 0, 0 // the selected branch: its row and its last commit
+	for i, b := range m.s.branches {
+		if i == m.cursor {
+			top = len(lines)
+		}
+		lines = append(lines, row(b, i == m.cursor))
+		sha := hash
+		if !b.inStack {
+			sha = dim // other stacks stay in the background
+		}
+		for _, c := range b.Commits {
+			lines = append(lines, strings.Repeat("  ", b.depth+2)+sha.Render(fmt.Sprintf("%.7s", c.SHA))+dim.Render(" "+c.Subject))
+		}
+		if i == m.cursor {
+			bottom = len(lines) - 1
+		}
 	}
-	return lines
+	return scroll(lines, top, bottom, rows)
+}
+
+// scroll returns the window of rows lines that shows top..bottom, scrolled no
+// further than needed. When that span is taller than the window, top wins.
+func scroll(lines []string, top, bottom, rows int) []string {
+	if rows <= 0 {
+		return nil
+	}
+	start := min(max(0, bottom-rows+1), top)
+	return lines[start:min(start+rows, len(lines))]
 }
 
 func (m model) keys() []string {
@@ -485,9 +523,10 @@ func (m model) keys() []string {
 		lines = append(lines, fmt.Sprintf("%s %s  %s", accent.Render(fmt.Sprintf("%-7s", keys)), desc, dim.Render(line)))
 	}
 	if m.typed == "" {
+		k := accent.Render
 		lines = append(lines, "", dim.Render("or type a git-spice shorthand:"),
-			"b… branch   us… upstack   ds… downstack   s… stack",
-			"c… commit   r… repo       rb… rebase")
+			k("b…")+" branch   "+k("us…")+" upstack   "+k("ds…")+" downstack   "+k("s…")+" stack",
+			k("c…")+" commit   "+k("r…")+" repo       "+k("rb…")+" rebase")
 	}
 	return lines
 }
@@ -509,6 +548,12 @@ func (m model) View() tea.View {
 	away := sel != "" && !m.s.branches[m.cursor].inStack
 	for _, h := range suggest(m.s) {
 		text := h.text
+		switch {
+		case m.s.rebasing:
+			text = bad.Render(text)
+		case h.keys == "":
+			text = warn.Render(text) // blocked: there is no key to press
+		}
 		if a := bound(h.keys); away && a != nil && a.target != "" {
 			text += warn.Render(" (select a branch of this stack first)")
 		}
