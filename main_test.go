@@ -159,8 +159,8 @@ func TestMergeMenus(t *testing.T) {
 	}
 	m, _ = key(m, 'm')
 	m, _ = key(m, 's')
-	if m, _ = key(m, 'y'); m.menu.title != "" || !strings.Contains(m.job.title, "feat-a #1") {
-		t.Errorf("yes: menu %q, job %q; want the menu closed and the merge of feat-a #1 running in the popup", m.menu.title, m.job.title)
+	if m, _ = key(m, 'y'); m.menu.title != "" || !strings.Contains(m.job.title, "feat-a #1") || m.job.offer.key != "Y" {
+		t.Errorf("yes: menu %q, job %q offering %q; want the menu closed and the merge of feat-a #1 running, with Y offered after it", m.menu.title, m.job.title, m.job.offer.key)
 	}
 	drain(m)
 
@@ -194,7 +194,7 @@ func TestPublishAsksAboutNewPRs(t *testing.T) {
 }
 
 func TestJob(t *testing.T) {
-	started, _ := model{}.startJob("t", 4, "sh", "-c", `echo "INF a: restacked on main"; echo "ERR boom" >&2; echo "INF Created #1: url"; exit 3`)
+	started, _ := model{}.startJob(job{title: "t", total: 4}, "sh", "-c", `echo "INF a: restacked on main"; echo "ERR boom" >&2; echo "INF Created #1: url"; exit 3`)
 	m := drain(started)
 	if m.job.err == nil || m.job.steps != 2 || !slices.Equal(m.job.lines[1:], []string{"INF a: restacked on main", "ERR boom", "INF Created #1: url"}) {
 		t.Errorf("got err %v, %d steps, lines %q; want a failure, 2 steps and both streams in order", m.job.err, m.job.steps, m.job.lines)
@@ -202,7 +202,7 @@ func TestJob(t *testing.T) {
 
 	// Cancelling must stop the whole pipeline: a surviving sleep would hold the pipe open and hang here.
 	// The sleep is forked before the line we wait for, so the signal cannot race its creation.
-	started, _ = model{}.startJob("t", 0, "sh", "-c", "sleep 60 & echo started; wait; echo finished")
+	started, _ = model{}.startJob(job{title: "t"}, "sh", "-c", "sleep 60 & echo started; wait; echo finished")
 	started, _ = started.Update(started.(model).job.next())
 	if _, cmd := started.Update(tea.KeyPressMsg{Code: 'q', Text: "q"}); cmd != nil {
 		t.Error("q did something while a job was running")
@@ -213,6 +213,20 @@ func TestJob(t *testing.T) {
 	}
 	if closed, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter}); closed.(model).job.title != "" {
 		t.Error("enter did not close the finished job")
+	}
+
+	// A follow-up is offered only once the job has succeeded.
+	followed := job{title: "t", offer: choice{"Y", "next"}, then: func(m model) (tea.Model, tea.Cmd) {
+		m.typed = "followed"
+		return m, nil
+	}}
+	Y := tea.KeyPressMsg{Code: 'Y', Text: "Y"}
+	for script, want := range map[string]string{"true": "followed", "false": ""} {
+		started, _ = model{}.startJob(followed, "sh", "-c", script)
+		after, _ := drain(started).Update(Y)
+		if got := after.(model).typed; got != want {
+			t.Errorf("Y after `%s`: follow-up ran = %v, want %v", script, got != "", want != "")
+		}
 	}
 }
 

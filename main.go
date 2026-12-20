@@ -226,7 +226,7 @@ var actions = []action{
 	{"i", `{ git show-ref --verify --quiet refs/spice/data || git-spice repo init; } && { git-spice auth status || git-spice auth login; }`, "set up git-spice here and sign in", ""},
 	{"t", "git-spice branch track", "track this branch; git-spice guesses its base", ""},
 	{"n", `printf 'New branch name: '; read -r name && [ -n "$name" ] && git-spice branch create --no-commit -- "$name"`, "next PR: new branch above this one", ""},
-	// p runs this in a popup (askPublish), or from here when git-spice has to prompt.
+	// p and Y run in a popup (askSubmit), or from here when git-spice has to prompt.
 	{"p", "git-spice stack restack && git-spice stack submit", "publish: restack, then submit the stack", ""},
 	{"y", "git-spice repo sync --restack", "sync after a merge: update trunk, drop merged branches", ""},
 	// Sync can delete the checked-out branch: remember the top of the stack and return to it before submitting.
@@ -459,7 +459,13 @@ func (m model) askMerge() (tea.Model, tea.Cmd) {
 						}
 						// The merge commands are an experiment, enabled per call.
 						// --no-prompt: this menu was the confirmation, and git-spice cannot ask its own in the popup.
-						return m.startJob("Merging "+what, 0, "git", "-c", "spice.experiment.merge=true", "spice", "--no-prompt",
+						merging := job{
+							title: "Merging " + what,
+							// What usually comes next: drop the merged branch locally and publish the rest.
+							offer: choice{"Y", "sync, then submit what is left"},
+							then:  func(m model) (tea.Model, tea.Cmd) { return m.askSubmit(syncing, bound("Y"), false) },
+						}
+						return m.startJob(merging, "git", "-c", "spice.experiment.merge=true", "spice", "--no-prompt",
 							"branch", "merge", "--branch="+name, "--method="+method.label)
 					},
 				}
@@ -482,7 +488,13 @@ type job struct {
 	err          error
 	cancel       func()
 	next         tea.Cmd // waits for the job's next message
+
+	// Offered next to "continue" once the job has succeeded, if set.
+	offer choice
+	then  func(model) (tea.Model, tea.Cmd)
 }
+
+const syncing = "Syncing, then publishing what is left"
 
 type (
 	lineMsg string
@@ -499,12 +511,14 @@ func tick() tea.Cmd {
 	return tea.Tick(time.Second, func(time.Time) tea.Msg { return tickMsg{} })
 }
 
-func (m model) startJob(title string, total int, argv ...string) (tea.Model, tea.Cmd) {
+// startJob runs argv in the popup; j says what to call it and what to offer afterwards.
+func (m model) startJob(j job, argv ...string) (tea.Model, tea.Cmd) {
 	c := exec.Command(argv[0], argv[1:]...)
 	// Its own process group: cancelling stops the whole pipeline, and nothing in it can read our keys.
 	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	c.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0") // git must fail, not ask for credentials behind the popup
-	m.job = job{title: title, total: total, started: time.Now(), lines: []string{"$ " + strings.TrimPrefix(strings.Join(argv, " "), "sh -c ")}}
+	j.started, j.lines = time.Now(), []string{"$ " + strings.TrimPrefix(strings.Join(argv, " "), "sh -c ")}
+	m.job = j
 	out, err := c.StdoutPipe()
 	if c.Stderr = c.Stdout; err == nil {
 		err = c.Start()
@@ -528,6 +542,10 @@ func (m model) startJob(title string, total int, argv ...string) (tea.Model, tea
 
 func (m model) jobKey(k string) (tea.Model, tea.Cmd) {
 	switch {
+	case m.job.done && m.job.err == nil && m.job.then != nil && k == m.job.offer.key:
+		then := m.job.then
+		m.job = job{}
+		return then(m)
 	case !m.job.done && k == "ctrl+c":
 		m.job.cancel()
 		m.job.lines = append(m.job.lines, "WRN cancelled with ctrl+c") // the exit error alone reads as a crash
@@ -582,28 +600,34 @@ func (j job) view(w, rows int) string {
 	hint := dim.Render("ctrl+c to cancel")
 	if j.done {
 		hint = accent.Render("⏎") + " press enter to continue"
+		if j.err == nil && j.then != nil {
+			hint += "   " + accent.Render(j.offer.key) + " " + j.offer.label
+		}
 	}
 	body = append(body, "", hint)
 	return pane.BorderForeground(lipgloss.Color("6")).Width(w).Height(rows + 7).Render(strings.Join(body, "\n"))
 }
 
-// askPublish restacks and submits the checked-out stack in a popup. git-spice
-// cannot prompt in there, and it prompts for the title and description of
-// every new PR, so with new PRs it first asks where those should come from.
-func (m model) askPublish() (tea.Model, tea.Cmd) {
+// askSubmit runs an action that ends by submitting the checked-out stack in a
+// popup. git-spice cannot prompt in there, and it prompts for the title and
+// description of every new PR, so with new PRs it first asks where those
+// should come from. bar shows progress, for actions that only restack and submit.
+func (m model) askSubmit(title string, a *action, bar bool) (tea.Model, tea.Cmd) {
 	var fresh []string
 	total := 0
 	for _, b := range m.s.branches {
 		if !b.inStack || b.Down == nil {
 			continue
 		}
-		total += 2 // restacked, then submitted
+		if bar {
+			total += 2 // restacked, then submitted
+		}
 		if b.Change == nil {
 			fresh = append(fresh, b.Name)
 		}
 	}
 	publish := func(m model, flags string) (tea.Model, tea.Cmd) {
-		return m.startJob("Publishing the stack", total, "sh", "-c", "git-spice --no-prompt stack restack && git-spice --no-prompt stack submit"+flags)
+		return m.startJob(job{title: title, total: total}, "sh", "-c", a.sh+flags)
 	}
 	if len(fresh) == 0 {
 		return publish(m, "")
@@ -616,9 +640,9 @@ func (m model) askPublish() (tea.Model, tea.Cmd) {
 		},
 		pick: func(m model, c choice) (tea.Model, tea.Cmd) {
 			if c.key == "w" {
-				return m, bound("p").run("")
+				return m, a.run("")
 			}
-			return publish(m, " --fill")
+			return publish(m, " --fill") // lands on the submit, the action's last command
 		},
 	}
 	return m, nil
@@ -736,7 +760,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				case "m":
 					return m.askMerge()
 				case "p":
-					return m.askPublish()
+					return m.askSubmit("Publishing the stack", a, true)
+				case "Y":
+					return m.askSubmit(syncing, a, false)
 				}
 				return m, a.run(m.target())
 			}

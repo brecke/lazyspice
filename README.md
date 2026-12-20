@@ -51,7 +51,7 @@ The everyday path through a stack, one key each:
 | `Y` | the same sync, then restack and submit | sync, then publish what is left of the stack |
 | `m` | `git-spice branch merge` | merge the bottom PR, see [Merging](#merging) |
 
-`Y` remembers the top of the stack first, because the sync can delete the branch you are on, and returns to it before submitting.
+`Y` remembers the top of the stack first, because the sync can delete the branch you are on, and returns to it before submitting. Like `p`, it runs in a popup.
 
 ### Worktrees
 
@@ -76,6 +76,8 @@ git-spice cannot ask questions inside the popup, and it asks for a title and des
 2. A confirmation naming the branch and PR: `y` yes, `n` no.
 
 Press the key, or move with `j`/`k` and press `⏎`; `esc` cancels at either step. It then runs `git -c spice.experiment.merge=true spice --no-prompt branch merge --branch=<bottom> --method=<method>` in the same popup as publishing, which also restacks and resubmits the branches above. The second question replaces git-spice's own "Merge 1 change(s) bottom-up?", which it cannot ask inside the popup. git-spice waits for the PR to become mergeable (30 minutes by default); `ctrl+c` stops waiting. If the bottom branch has no PR yet, it says so and merges nothing.
+
+When the merge succeeds, the popup offers `Y` next to `⏎`: sync, then submit what is left of the stack, which is what usually comes next.
 
 ### Shorthands
 
