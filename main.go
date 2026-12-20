@@ -4,13 +4,18 @@
 package main
 
 import (
+	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"syscall"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -200,6 +205,7 @@ var actions = []action{
 	{"i", "mise run --global stack:setup", "set up git-spice and GitHub auth", ""},
 	{"t", "mise run --global stack:start", "track this branch as the first PR", ""},
 	{"n", `printf 'New branch name: '; read -r name && [ -n "$name" ] && mise run --global stack:next "$name"`, "next PR: new branch above this one", ""},
+	// p runs this in a popup (askPublish), or from here when git-spice has to prompt.
 	{"p", "mise run --global stack:submit", "publish: restack, then submit the stack", ""},
 	{"y", "mise run --global stack:sync", "sync after a merge on GitHub", ""},
 	{"Y", "mise run --global stack:sync-and-submit", "sync, then submit what is left", ""},
@@ -437,9 +443,157 @@ func (m model) askMerge() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// job is a command running inside a popup: its output is captured there
+// instead of taking over the terminal, so it must not need to prompt.
+type job struct {
+	title        string // "" when none is open
+	lines        []string
+	steps, total int // progress; no bar when total is 0
+	started      time.Time
+	took         time.Duration
+	done         bool
+	err          error
+	cancel       func()
+	next         tea.Cmd // waits for the job's next message
+}
+
+type (
+	lineMsg string
+	exitMsg struct{ err error }
+	tickMsg struct{}
+)
+
+// shortcut: progress counts the line git-spice 0.33 logs per branch it
+// restacks or submits; if the wording changes the bar stalls while output and
+// result stay right. Upgrade when git-spice reports progress as JSON.
+var step = regexp.MustCompile(`: restacked on |does not need to be restacked|^INF (Created|Updated) |^INF CR .* is up-to-date`)
+
+func tick() tea.Cmd {
+	return tea.Tick(time.Second, func(time.Time) tea.Msg { return tickMsg{} })
+}
+
+func (m model) startJob(title string, total int, argv ...string) (tea.Model, tea.Cmd) {
+	ctx, cancel := context.WithCancel(context.Background())
+	c := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	// Its own process group: cancelling stops the whole pipeline, and nothing in it can read our keys.
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	c.Cancel = func() error { return syscall.Kill(-c.Process.Pid, syscall.SIGTERM) }
+	c.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0") // git must fail, not ask for credentials behind the popup
+	m.job = job{title: title, total: total, started: time.Now(), cancel: cancel}
+	out, err := c.StdoutPipe()
+	if c.Stderr = c.Stdout; err == nil {
+		err = c.Start()
+	}
+	if err != nil {
+		cancel()
+		m.job.done, m.job.err = true, err
+		return m, nil
+	}
+	msgs := make(chan tea.Msg)
+	go func() {
+		for sc := bufio.NewScanner(out); sc.Scan(); {
+			msgs <- lineMsg(sc.Text())
+		}
+		msgs <- exitMsg{c.Wait()}
+	}()
+	m.job.next = func() tea.Msg { return <-msgs }
+	return m, tea.Batch(m.job.next, tick())
+}
+
+func (m model) jobKey(k string) (tea.Model, tea.Cmd) {
+	switch {
+	case !m.job.done && k == "ctrl+c":
+		m.job.cancel()
+		m.job.lines = append(m.job.lines, "WRN cancelled with ctrl+c") // the exit error alone reads as a crash
+	case m.job.done && k == "ctrl+c":
+		return m, tea.Quit
+	case m.job.done && (k == "enter" || k == "esc" || k == "q"):
+		m.job = job{}
+	}
+	return m, nil
+}
+
+// view shows the last rows lines of output in a popup w cells wide, the same
+// height from the first line of output to the last.
+func (j job) view(w, rows int) string {
+	status := dim.Render(time.Since(j.started).Round(time.Second).String())
+	switch {
+	case j.done && j.err != nil:
+		status = bad.Render(fmt.Sprintf("failed after %s: %v", j.took, j.err))
+	case j.done:
+		status = good.Render("done in " + j.took.String())
+	}
+	body := []string{strong.Render(j.title) + "  " + status, "", ""}
+	if j.total > 0 {
+		n := min(j.steps, j.total)
+		if j.done && j.err == nil {
+			n = j.total
+		}
+		const cells = 24
+		fill := n * cells / j.total
+		body[1] = accent.Render(strings.Repeat("█", fill)) + dim.Render(strings.Repeat("░", cells-fill)) + fmt.Sprintf(" %d/%d steps", n, j.total)
+	}
+	wrap := lipgloss.NewStyle().Width(w - 4) // wrapped, not clipped: the end of an error is the part that matters
+	var out []string
+	for _, l := range j.lines[max(0, len(j.lines)-rows):] {
+		st := lipgloss.NewStyle()
+		switch {
+		case strings.HasPrefix(l, "ERR"), strings.HasPrefix(l, "FTL"):
+			st = bad
+		case strings.HasPrefix(l, "WRN"):
+			st = warn
+		case strings.HasPrefix(l, "["): // mise echoing the task's command
+			st = dim
+		}
+		for _, part := range strings.Split(wrap.Render(l), "\n") {
+			out = append(out, st.Render(part))
+		}
+	}
+	body = append(body, out[max(0, len(out)-rows):]...)
+	return pane.BorderForeground(lipgloss.Color("6")).Width(w).Height(rows + 5).Render(strings.Join(body, "\n"))
+}
+
+// askPublish restacks and submits the checked-out stack in a popup. git-spice
+// cannot prompt in there, and it prompts for the title and description of
+// every new PR, so with new PRs it first asks where those should come from.
+func (m model) askPublish() (tea.Model, tea.Cmd) {
+	var fresh []string
+	total := 0
+	for _, b := range m.s.branches {
+		if !b.inStack || b.Down == nil {
+			continue
+		}
+		total += 2 // restacked, then submitted
+		if b.Change == nil {
+			fresh = append(fresh, b.Name)
+		}
+	}
+	publish := func(m model, args ...string) (tea.Model, tea.Cmd) {
+		return m.startJob("Publishing the stack", total, append([]string{"mise", "run", "--global", "stack:submit"}, args...)...)
+	}
+	if len(fresh) == 0 {
+		return publish(m)
+	}
+	m.menu = menu{
+		title: "No PR yet for " + strings.Join(fresh, ", ") + ": title and description?",
+		choices: []choice{
+			{"f", "fill them from the commit messages"},
+			{"w", "write them in git-spice (leaves lazyspice)"},
+		},
+		pick: func(m model, c choice) (tea.Model, tea.Cmd) {
+			if c.key == "w" {
+				return m, bound("p").run("")
+			}
+			return publish(m, "--", "--fill") // mise appends this to the task's last command, the submit
+		},
+	}
+	return m, nil
+}
+
 type model struct {
 	s      state
 	menu   menu
+	job    job
 	cursor int
 	follow bool   // cursor tracks the checked-out branch until the user moves it
 	typed  string // shorthand typed so far
@@ -466,6 +620,21 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, load
 	case tea.FocusMsg:
 		return m, load
+	case lineMsg:
+		m.job.lines = append(m.job.lines, string(msg))
+		if step.MatchString(string(msg)) {
+			m.job.steps++
+		}
+		return m, m.job.next
+	case exitMsg:
+		m.job.cancel() // releases the context
+		m.job.done, m.job.err, m.job.took = true, msg.err, time.Since(m.job.started).Round(time.Second)
+		m.follow = true
+		return m, load
+	case tickMsg: // only redraws the elapsed time
+		if m.job.title != "" && !m.job.done {
+			return m, tick()
+		}
 	case state:
 		// A refresh can land after the user moved: keep their selection by name,
 		// or a command meant for it would hit the checked-out branch instead.
@@ -490,6 +659,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case tea.KeyPressMsg:
 		k := msg.String()
+		if m.job.title != "" {
+			return m.jobKey(k)
+		}
 		if m.menu.title != "" {
 			return m.menuKey(k)
 		}
@@ -518,8 +690,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case len(k) == 1:
 			var a *action
 			if m.typed, a = press(m.typed, k); a != nil {
-				if a.keys == "m" {
+				switch a.keys {
+				case "m":
 					return m.askMerge()
+				case "p":
+					return m.askPublish()
 				}
 				return m, a.run(m.target())
 			}
@@ -536,6 +711,7 @@ var (
 	title  = fg("12").Bold(true) // pane titles
 	warn   = fg("3")             // needs your attention
 	bad    = fg("1")             // broken or blocked
+	good   = fg("2")             // went well
 	hash   = fg("3")             // commit hashes, as in git log
 	place  = fg("12")            // another worktree
 	strong = lipgloss.NewStyle().Bold(true)
@@ -543,7 +719,7 @@ var (
 	pane   = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(0, 1)
 
 	// PR states in GitHub's colors.
-	prStyle = map[string]lipgloss.Style{"open": fg("2"), "merged": fg("5"), "closed": bad}
+	prStyle = map[string]lipgloss.Style{"open": good, "merged": fg("5"), "closed": bad}
 )
 
 func row(b branch, selected bool) string {
@@ -685,6 +861,10 @@ func (m model) View() tea.View {
 		box("Keys", m.keys(), m.w-left, bodyH-nextH))
 	footer := dim.Render(" j/k select · ⏎ check out · esc cancel · ctrl+r refresh · q quit")
 	switch {
+	case m.job.title != "" && !m.job.done:
+		footer = dim.Render(" ctrl+c cancels the command")
+	case m.job.title != "":
+		footer = dim.Render(" ⏎ close")
 	case m.menu.title != "" && len(m.menu.choices) == 0:
 		footer = dim.Render(" esc close")
 	case m.menu.title != "":
@@ -697,8 +877,14 @@ func (m model) View() tea.View {
 	screen := lipgloss.JoinVertical(lipgloss.Left,
 		lipgloss.JoinHorizontal(lipgloss.Top, box("Stacks", m.stacks(bodyH-3), left, bodyH), right),
 		footer)
-	if m.menu.title != "" {
-		popup := m.menu.view()
+	popup := ""
+	switch {
+	case m.job.title != "":
+		popup = m.job.view(max(20, min(m.w-4, 100)), max(3, min(m.h-10, 12)))
+	case m.menu.title != "":
+		popup = m.menu.view()
+	}
+	if popup != "" {
 		x, y := max(0, (m.w-lipgloss.Width(popup))/2), max(0, (m.h-lipgloss.Height(popup))/2)
 		screen = lipgloss.NewCompositor(lipgloss.NewLayer(screen), lipgloss.NewLayer(popup).X(x).Y(y).Z(1)).Render()
 	}

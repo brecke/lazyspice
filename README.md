@@ -59,6 +59,17 @@ After a command finishes, its output stays on screen until you press enter. The 
 | `ctrl+r` | refresh |
 | `q` | quit |
 
+### Publishing
+
+`p` restacks and submits the checked-out stack without leaving lazyspice: a popup shows the output as it arrives, a progress bar counting the branches restacked and submitted, and the result. `ctrl+c` cancels the command; `⏎` closes the popup once it has finished.
+
+git-spice cannot ask questions inside the popup, and it asks for a title and description for every new PR. So when a branch of the stack has no PR yet, `p` first asks:
+
+- `f` fills them from the commit messages (`--fill`) and stays in the popup.
+- `w` hands the terminal to git-spice so you can write them, as `ss` does.
+
+The fill option appends `--fill` to your `stack:submit` task, so that task has to end with the `git-spice stack submit` command.
+
 ### Merging
 
 `m` merges the bottom PR of the checked-out stack, the only one git-spice can merge on its own. It asks two questions in a popup:

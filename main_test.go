@@ -151,6 +151,46 @@ func TestMergeMenus(t *testing.T) {
 	}
 }
 
+func TestPublishAsksAboutNewPRs(t *testing.T) {
+	bs, _ := tree(sample) // feat-c is in the checked-out stack and has no PR; neither has "other", in another stack
+	next, cmd := model{s: state{branches: bs}}.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
+	m := next.(model)
+	if cmd != nil || m.job.title != "" {
+		t.Fatal("publishing started before asking where the new PR's title and description come from")
+	}
+	if !strings.Contains(m.menu.title, "feat-c") || strings.Contains(m.menu.title, "other") || len(m.menu.choices) != 2 {
+		t.Errorf("got menu %q with %d choices, want one about feat-c only", m.menu.title, len(m.menu.choices))
+	}
+}
+
+func TestJob(t *testing.T) {
+	drain := func(m tea.Model) model {
+		for !m.(model).job.done {
+			m, _ = m.Update(m.(model).job.next())
+		}
+		return m.(model)
+	}
+	started, _ := model{}.startJob("t", 4, "sh", "-c", `echo "INF a: restacked on main"; echo "ERR boom" >&2; echo "INF Created #1: url"; exit 3`)
+	m := drain(started)
+	if m.job.err == nil || m.job.steps != 2 || !slices.Equal(m.job.lines, []string{"INF a: restacked on main", "ERR boom", "INF Created #1: url"}) {
+		t.Errorf("got err %v, %d steps, lines %q; want a failure, 2 steps and both streams in order", m.job.err, m.job.steps, m.job.lines)
+	}
+
+	// Cancelling must stop the whole pipeline: a surviving sleep would hold the pipe open and hang here.
+	started, _ = model{}.startJob("t", 0, "sh", "-c", "echo started; sleep 60; echo finished")
+	started, _ = started.Update(started.(model).job.next())
+	if _, cmd := started.Update(tea.KeyPressMsg{Code: 'q', Text: "q"}); cmd != nil {
+		t.Error("q did something while a job was running")
+	}
+	started, _ = started.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	if m = drain(started); m.job.err == nil || !slices.Equal(m.job.lines, []string{"started", "WRN cancelled with ctrl+c"}) {
+		t.Errorf("after ctrl+c: err %v, lines %q; want it killed after its first line", m.job.err, m.job.lines)
+	}
+	if closed, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter}); closed.(model).job.title != "" {
+		t.Error("enter did not close the finished job")
+	}
+}
+
 func TestScroll(t *testing.T) {
 	lines := strings.Split("0123456789", "")
 	for _, c := range []struct {
