@@ -77,7 +77,7 @@ The fill option appends `--fill` to your `stack:submit` task, so that task has t
 1. How: `s` squash, `m` merge, `r` rebase.
 2. A confirmation naming the branch and PR: `y` yes, `n` no.
 
-Press the key, or move with `j`/`k` and press `⏎`; `esc` cancels at either step. It then runs `git -c spice.experiment.merge=true spice branch merge --branch=<bottom> --method=<method>`, which also restacks and resubmits the branches above. If the bottom branch has no PR yet, it says so and merges nothing.
+Press the key, or move with `j`/`k` and press `⏎`; `esc` cancels at either step. It then runs `git -c spice.experiment.merge=true spice --no-prompt branch merge --branch=<bottom> --method=<method>` in the same popup as publishing, which also restacks and resubmits the branches above. The second question replaces git-spice's own "Merge 1 change(s) bottom-up?", which it cannot ask inside the popup. git-spice waits for the PR to become mergeable (30 minutes by default); `ctrl+c` stops waiting. If the bottom branch has no PR yet, it says so and merges nothing.
 
 ### Shorthands
 

@@ -5,7 +5,6 @@ package main
 
 import (
 	"bufio"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -382,6 +381,9 @@ func (mn menu) view() string {
 		}
 		lines = append(lines, cursor+accent.Render(c.key)+"  "+c.label)
 	}
+	if len(mn.choices) == 0 {
+		lines = append(lines, "", accent.Render("⏎")+" press enter to continue")
+	}
 	return pane.BorderForeground(lipgloss.Color("6")).Render(strings.Join(lines, "\n"))
 }
 
@@ -408,6 +410,7 @@ func bottom(bs []branch) *branch {
 
 // askMerge merges the bottom PR of the checked-out stack in two questions:
 // the method, then a confirmation naming exactly the branch that is merged.
+// The second stands in for git-spice's own "Merge 1 change(s) bottom-up?".
 func (m model) askMerge() (tea.Model, tea.Cmd) {
 	b := bottom(m.s.branches)
 	switch {
@@ -431,9 +434,10 @@ func (m model) askMerge() (tea.Model, tea.Cmd) {
 						if c.key != "y" {
 							return m, nil
 						}
-						// git-spice's merge commands are an experiment, enabled per call as in the mise task.
-						argv := []string{"git", "-c", "spice.experiment.merge=true", "spice", "branch", "merge", "--branch=" + name, "--method=" + method.label}
-						return m, run(strings.Join(argv, " "), false, argv...)
+						// The merge commands are an experiment, enabled per call as in the mise task.
+						// --no-prompt: this menu was the confirmation, and git-spice cannot ask its own in the popup.
+						return m.startJob("Merging "+what, 0, "git", "-c", "spice.experiment.merge=true", "spice", "--no-prompt",
+							"branch", "merge", "--branch="+name, "--method="+method.label)
 					},
 				}
 				return m, nil
@@ -473,22 +477,21 @@ func tick() tea.Cmd {
 }
 
 func (m model) startJob(title string, total int, argv ...string) (tea.Model, tea.Cmd) {
-	ctx, cancel := context.WithCancel(context.Background())
-	c := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	c := exec.Command(argv[0], argv[1:]...)
 	// Its own process group: cancelling stops the whole pipeline, and nothing in it can read our keys.
 	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	c.Cancel = func() error { return syscall.Kill(-c.Process.Pid, syscall.SIGTERM) }
 	c.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0") // git must fail, not ask for credentials behind the popup
-	m.job = job{title: title, total: total, started: time.Now(), cancel: cancel}
+	m.job = job{title: title, total: total, started: time.Now()}
 	out, err := c.StdoutPipe()
 	if c.Stderr = c.Stdout; err == nil {
 		err = c.Start()
 	}
 	if err != nil {
-		cancel()
 		m.job.done, m.job.err = true, err
 		return m, nil
 	}
+	// Repeatable: the signal misses a process being forked at that instant, and a second ctrl+c gets it.
+	m.job.cancel = func() { syscall.Kill(-c.Process.Pid, syscall.SIGTERM) }
 	msgs := make(chan tea.Msg)
 	go func() {
 		for sc := bufio.NewScanner(out); sc.Scan(); {
@@ -550,7 +553,15 @@ func (j job) view(w, rows int) string {
 		}
 	}
 	body = append(body, out[max(0, len(out)-rows):]...)
-	return pane.BorderForeground(lipgloss.Color("6")).Width(w).Height(rows + 5).Render(strings.Join(body, "\n"))
+	for len(body) < rows+3 { // keeps the hint on the last line
+		body = append(body, "")
+	}
+	hint := dim.Render("ctrl+c to cancel")
+	if j.done {
+		hint = accent.Render("⏎") + " press enter to continue"
+	}
+	body = append(body, "", hint)
+	return pane.BorderForeground(lipgloss.Color("6")).Width(w).Height(rows + 7).Render(strings.Join(body, "\n"))
 }
 
 // askPublish restacks and submits the checked-out stack in a popup. git-spice
@@ -627,7 +638,6 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.job.next
 	case exitMsg:
-		m.job.cancel() // releases the context
 		m.job.done, m.job.err, m.job.took = true, msg.err, time.Since(m.job.started).Round(time.Second)
 		m.follow = true
 		return m, load
@@ -863,10 +873,8 @@ func (m model) View() tea.View {
 	switch {
 	case m.job.title != "" && !m.job.done:
 		footer = dim.Render(" ctrl+c cancels the command")
-	case m.job.title != "":
-		footer = dim.Render(" ⏎ close")
-	case m.menu.title != "" && len(m.menu.choices) == 0:
-		footer = dim.Render(" esc close")
+	case m.job.title != "", m.menu.title != "" && len(m.menu.choices) == 0:
+		footer = dim.Render(" ⏎ continue")
 	case m.menu.title != "":
 		footer = dim.Render(" press a highlighted key, or j/k and ⏎ · esc cancel")
 	case m.typed != "":

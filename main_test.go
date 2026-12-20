@@ -110,7 +110,16 @@ func TestSelectionSurvivesRefresh(t *testing.T) {
 	}
 }
 
+// drain feeds a job's output back into the model until the job has exited.
+func drain(m tea.Model) model {
+	for !m.(model).job.done {
+		m, _ = m.Update(m.(model).job.next())
+	}
+	return m.(model)
+}
+
 func TestMergeMenus(t *testing.T) {
+	t.Chdir(t.TempDir()) // "yes" really starts git: outside any repository it can only fail
 	bs, _ := tree(sample)
 	key := func(m tea.Model, k rune) (model, tea.Cmd) {
 		next, cmd := m.Update(tea.KeyPressMsg{Code: k, Text: string(k)})
@@ -130,9 +139,10 @@ func TestMergeMenus(t *testing.T) {
 	}
 	m, _ = key(m, 'm')
 	m, _ = key(m, 's')
-	if m, cmd = key(m, 'y'); m.menu.title != "" || cmd == nil {
-		t.Errorf("yes: menu %q, command %v; want closed and the merge run", m.menu.title, cmd != nil)
+	if m, _ = key(m, 'y'); m.menu.title != "" || !strings.Contains(m.job.title, "feat-a #1") {
+		t.Errorf("yes: menu %q, job %q; want the menu closed and the merge of feat-a #1 running in the popup", m.menu.title, m.job.title)
 	}
+	drain(m)
 
 	// Nothing mergeable: a message with no choices, so no key can start a merge.
 	unsubmitted := []branch{bs[3], bs[4]} // "other" on main
@@ -164,12 +174,6 @@ func TestPublishAsksAboutNewPRs(t *testing.T) {
 }
 
 func TestJob(t *testing.T) {
-	drain := func(m tea.Model) model {
-		for !m.(model).job.done {
-			m, _ = m.Update(m.(model).job.next())
-		}
-		return m.(model)
-	}
 	started, _ := model{}.startJob("t", 4, "sh", "-c", `echo "INF a: restacked on main"; echo "ERR boom" >&2; echo "INF Created #1: url"; exit 3`)
 	m := drain(started)
 	if m.job.err == nil || m.job.steps != 2 || !slices.Equal(m.job.lines, []string{"INF a: restacked on main", "ERR boom", "INF Created #1: url"}) {
@@ -177,7 +181,8 @@ func TestJob(t *testing.T) {
 	}
 
 	// Cancelling must stop the whole pipeline: a surviving sleep would hold the pipe open and hang here.
-	started, _ = model{}.startJob("t", 0, "sh", "-c", "echo started; sleep 60; echo finished")
+	// The sleep is forked before the line we wait for, so the signal cannot race its creation.
+	started, _ = model{}.startJob("t", 0, "sh", "-c", "sleep 60 & echo started; wait; echo finished")
 	started, _ = started.Update(started.(model).job.next())
 	if _, cmd := started.Update(tea.KeyPressMsg{Code: 'q', Text: "q"}); cmd != nil {
 		t.Error("q did something while a job was running")
