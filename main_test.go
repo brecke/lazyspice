@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -107,6 +109,24 @@ func TestSelectionSurvivesRefresh(t *testing.T) {
 	m, _ = m.Update(refresh)
 	if got := m.(model).target(); got != "" {
 		t.Errorf("after a command: still aimed at %q", got)
+	}
+}
+
+func TestWorktrees(t *testing.T) {
+	where := places("worktree /r/repo\nHEAD 1\nbranch refs/heads/main\n\nworktree /r/wt-a\nHEAD 2\nbranch refs/heads/feat/a\n\nworktree /r/wt-detached\nHEAD 3\ndetached\n")
+	if len(where) != 2 || where["main"] != "/r/repo" || where["feat/a"] != "/r/wt-a" {
+		t.Errorf("places: got %v", where)
+	}
+
+	// Enter on a branch held by another worktree moves lazyspice there; it must not try to check it out here.
+	other, _ := filepath.EvalSymlinks(t.TempDir())
+	t.Chdir(t.TempDir())
+	m := model{s: state{branches: []branch{{Name: "feat-a", worktree: other}, {Name: "main", Current: true}}}}
+	if _, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter}); cmd == nil {
+		t.Error("no refresh after moving to the other worktree")
+	}
+	if wd, _ := os.Getwd(); wd != other {
+		t.Errorf("working directory is %s, want %s", wd, other)
 	}
 }
 

@@ -22,10 +22,9 @@ import (
 
 // branch is one object of `git-spice log long --json`.
 type branch struct {
-	Name     string
-	Current  bool
-	Worktree string // set when checked out in another worktree
-	Down     *struct {
+	Name    string
+	Current bool
+	Down    *struct {
 		Name         string
 		NeedsRestack bool
 	}
@@ -37,13 +36,15 @@ type branch struct {
 		NeedsPush     bool
 	}
 
-	depth   int  // distance from trunk
-	inStack bool // above or below the checked-out branch
+	depth    int    // distance from trunk
+	inStack  bool   // above or below the checked-out branch
+	worktree string // path of the worktree it is checked out in, if any
 }
 
 type state struct {
 	loaded, inited, rebasing, dirty, remote bool
 	head                                    string   // checked-out branch, "" when detached
+	here                                    string   // root of this worktree
 	err                                     string   // git-spice failed to list branches
 	branches                                []branch // tops of stacks first, trunk last
 }
@@ -64,6 +65,7 @@ func load() tea.Msg {
 	s.dirty = changes != ""
 	remotes, _ := out("git", "remote")
 	s.remote = remotes != ""
+	s.here, _ = out("git", "rev-parse", "--show-toplevel")
 	dirs, _ := out("git", "rev-parse", "--git-path", "rebase-merge", "--git-path", "rebase-apply")
 	for _, d := range strings.Split(dirs, "\n") {
 		if _, err := os.Stat(d); err == nil {
@@ -82,7 +84,28 @@ func load() tea.Msg {
 	if err != nil {
 		s.err = err.Error()
 	}
+	// From git, not git-spice's JSON: that leaves out trunk and the checked-out branch.
+	worktrees, _ := out("git", "worktree", "list", "--porcelain")
+	where := places(worktrees)
+	for i := range s.branches {
+		s.branches[i].worktree = where[s.branches[i].Name]
+	}
 	return s
+}
+
+// places maps every checked-out branch to the path of its worktree, from
+// `git worktree list --porcelain`.
+func places(porcelain string) map[string]string {
+	where, path := map[string]string{}, ""
+	for _, l := range strings.Split(porcelain, "\n") {
+		if p, ok := strings.CutPrefix(l, "worktree "); ok {
+			path = p
+		}
+		if b, ok := strings.CutPrefix(l, "branch refs/heads/"); ok {
+			where[b] = path
+		}
+	}
+	return where
 }
 
 // tree orders git-spice's unordered JSON stream the way `git-spice log` draws
@@ -690,8 +713,17 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		case k == "enter":
 			if m.cursor < len(m.s.branches) {
-				name := m.s.branches[m.cursor].Name
-				return m, run("git-spice branch checkout "+name, true, "git-spice", "branch", "checkout", name)
+				b := m.s.branches[m.cursor]
+				if b.worktree != "" && !b.Current {
+					// Git will not check out a branch another worktree holds: go to it instead.
+					if err := os.Chdir(b.worktree); err != nil {
+						m.menu = menu{title: err.Error()}
+						return m, nil
+					}
+					m.follow = true
+					return m, load
+				}
+				return m, run("git-spice branch checkout "+b.Name, true, "git-spice", "branch", "checkout", b.Name)
 			}
 		case m.typed == "" && (k == "j" || k == "down"):
 			m.cursor, m.follow = max(0, min(m.cursor+1, len(m.s.branches)-1)), false
@@ -732,7 +764,8 @@ var (
 	prStyle = map[string]lipgloss.Style{"open": good, "merged": fg("5"), "closed": bad}
 )
 
-func row(b branch, selected bool) string {
+// row renders a branch for a pane width cells wide inside.
+func row(b branch, selected bool, width int) string {
 	cursor, mark, name := "  ", "□ ", b.Name
 	if selected {
 		cursor = accent.Render("❯ ")
@@ -762,13 +795,21 @@ func row(b branch, selected bool) string {
 	if p := b.Push; p != nil && p.NeedsPush {
 		s += warn.Render(fmt.Sprintf(" ↑%d ↓%d", p.Ahead, p.Behind))
 	}
-	if b.Worktree != "" {
-		s += place.Render(" ⌂ " + filepath.Base(b.Worktree))
+	if b.worktree != "" {
+		where := "here"
+		if !b.Current {
+			where = filepath.Base(b.worktree)
+		}
+		// Right-aligned, and on a narrow pane the status gives way to it.
+		right := place.Render("⌂ " + where)
+		room := max(1, width-lipgloss.Width(right)-1)
+		s = lipgloss.NewStyle().MaxWidth(room).Render(s)
+		s += strings.Repeat(" ", room-lipgloss.Width(s)+1) + right
 	}
 	return s
 }
 
-func (m model) stacks(rows int) []string {
+func (m model) stacks(rows, width int) []string {
 	switch {
 	case !m.s.loaded:
 		return []string{dim.Render("loading…")}
@@ -783,7 +824,7 @@ func (m model) stacks(rows int) []string {
 		if i == m.cursor {
 			top = len(lines)
 		}
-		lines = append(lines, row(b, i == m.cursor))
+		lines = append(lines, row(b, i == m.cursor, width))
 		sha := hash
 		if !b.inStack {
 			sha = dim // other stacks stay in the background
@@ -880,10 +921,18 @@ func (m model) View() tea.View {
 	case m.typed != "":
 		footer = " " + accent.Render(m.typed) + dim.Render("…  ⏎ run · esc cancel")
 	case sel != "":
-		footer = warn.Render(" commands that take a branch act on "+sel) + dim.Render(" · ⏎ check it out · q quit")
+		enter := "check it out"
+		if m.s.branches[m.cursor].worktree != "" {
+			enter = "go to its worktree"
+		}
+		footer = warn.Render(" commands that take a branch act on "+sel) + dim.Render(" · ⏎ "+enter+" · q quit")
+	}
+	stacks := "Stacks"
+	if m.s.here != "" {
+		stacks += " · ⌂ " + filepath.Base(m.s.here)
 	}
 	screen := lipgloss.JoinVertical(lipgloss.Left,
-		lipgloss.JoinHorizontal(lipgloss.Top, box("Stacks", m.stacks(bodyH-3), left, bodyH), right),
+		lipgloss.JoinHorizontal(lipgloss.Top, box(stacks, m.stacks(bodyH-3, left-4), left, bodyH), right),
 		footer)
 	popup := ""
 	switch {
