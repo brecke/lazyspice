@@ -51,7 +51,7 @@ The everyday path through a stack, one key each:
 | `Y` | the same sync, then restack and submit | sync, then publish what is left of the stack |
 | `m` | `git-spice branch merge` | merge the bottom PR, see [Merging](#merging) |
 
-`Y` remembers the top of the stack first, because the sync can delete the branch you are on, and returns to it before submitting. Like `p`, it runs in a popup.
+`Y` remembers the top of the stack first, because the sync can delete the branch you are on, and returns to it before submitting. `p`, `y` and `Y` run in a popup, where git-spice cannot ask questions. During a sync it would ask whether to delete a branch whose PR was closed without merging, or was merged while the branch has other commits; in the popup it warns and keeps the branch. Run `rs` to be asked.
 
 ### Worktrees
 

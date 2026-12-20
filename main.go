@@ -226,7 +226,7 @@ var actions = []action{
 	{"i", `{ git show-ref --verify --quiet refs/spice/data || git-spice repo init; } && { git-spice auth status || git-spice auth login; }`, "set up git-spice here and sign in", ""},
 	{"t", "git-spice branch track", "track this branch; git-spice guesses its base", ""},
 	{"n", `printf 'New branch name: '; read -r name && [ -n "$name" ] && git-spice branch create --no-commit -- "$name"`, "next PR: new branch above this one", ""},
-	// p and Y run in a popup (askSubmit), or from here when git-spice has to prompt.
+	// p, y and Y run in a popup; p and Y from here instead when git-spice has to prompt (askSubmit).
 	{"p", "git-spice stack restack && git-spice stack submit", "publish: restack, then submit the stack", ""},
 	{"y", "git-spice repo sync --restack", "sync after a merge: update trunk, drop merged branches", ""},
 	// Sync can delete the checked-out branch: remember the top of the stack and return to it before submitting.
@@ -763,6 +763,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m.askSubmit("Publishing the stack", a, true)
 				case "Y":
 					return m.askSubmit(syncing, a, false)
+				case "y":
+					// Unable to prompt in the popup, git-spice warns about the branches it would ask to delete, and keeps them.
+					return m.startJob(job{title: "Syncing"}, "sh", "-c", a.sh)
 				}
 				return m, a.run(m.target())
 			}
