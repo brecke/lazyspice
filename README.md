@@ -25,7 +25,7 @@ Make sure `~/.local/bin` is on your `PATH`. Run `mise run install` again after p
 
 ### The single-key workflow needs your mise tasks
 
-The single keys `i` `t` `n` `p` `y` `Y` `m` run global mise tasks rather than git-spice directly, so the mise file stays the one place that defines your workflow:
+The single keys `i` `t` `n` `p` `y` `Y` run global mise tasks rather than git-spice directly, so the mise file stays the one place that defines your workflow:
 
 | Key | Runs | Purpose |
 |---|---|---|
@@ -35,7 +35,6 @@ The single keys `i` `t` `n` `p` `y` `Y` `m` run global mise tasks rather than gi
 | `p` | `mise run --global stack:submit` | restack, then submit the stack |
 | `y` | `mise run --global stack:sync` | sync after a merge on GitHub |
 | `Y` | `mise run --global stack:sync-and-submit` | sync, then submit what is left |
-| `m` | `mise run --global stack:merge` | merge the bottom PR |
 
 If a task is missing or renamed, that key fails with mise's error; everything else keeps working.
 
@@ -59,6 +58,15 @@ After a command finishes, its output stays on screen until you press enter. The 
 | `esc` | cancel a half-typed shorthand |
 | `ctrl+r` | refresh |
 | `q` | quit |
+
+### Merging
+
+`m` merges the bottom PR of the checked-out stack, the only one git-spice can merge on its own. It asks two questions in a popup:
+
+1. How: `s` squash, `m` merge, `r` rebase.
+2. A confirmation naming the branch and PR: `y` yes, `n` no.
+
+Press the key, or move with `j`/`k` and press `⏎`; `esc` cancels at either step. It then runs `git -c spice.experiment.merge=true spice branch merge --branch=<bottom> --method=<method>`, which also restacks and resubmits the branches above. If the bottom branch has no PR yet, it says so and merges nothing.
 
 ### Shorthands
 

@@ -110,6 +110,47 @@ func TestSelectionSurvivesRefresh(t *testing.T) {
 	}
 }
 
+func TestMergeMenus(t *testing.T) {
+	bs, _ := tree(sample)
+	key := func(m tea.Model, k rune) (model, tea.Cmd) {
+		next, cmd := m.Update(tea.KeyPressMsg{Code: k, Text: string(k)})
+		return next.(model), cmd
+	}
+	// feat-b is checked out, but only the bottom of its stack can be merged.
+	m, _ := key(model{s: state{loaded: true, inited: true, branches: bs}}, 'm')
+	if !strings.Contains(m.menu.title, "feat-a #1 into main") {
+		t.Errorf("method menu: got %q, want it to name feat-a #1 and main", m.menu.title)
+	}
+	if m, _ = key(m, 'r'); !strings.Contains(m.menu.title, "feat-a #1") || !strings.Contains(m.menu.title, "rebase") {
+		t.Errorf("confirmation: got %q, want feat-a #1 and rebase", m.menu.title)
+	}
+	m, cmd := key(m, 'n')
+	if m.menu.title != "" || cmd != nil {
+		t.Errorf("no: menu %q, command %v; want closed and nothing run", m.menu.title, cmd != nil)
+	}
+	m, _ = key(m, 'm')
+	m, _ = key(m, 's')
+	if m, cmd = key(m, 'y'); m.menu.title != "" || cmd == nil {
+		t.Errorf("yes: menu %q, command %v; want closed and the merge run", m.menu.title, cmd != nil)
+	}
+
+	// Nothing mergeable: a message with no choices, so no key can start a merge.
+	unsubmitted := []branch{bs[3], bs[4]} // "other" on main
+	unsubmitted[0].Current = true
+	for name, bs := range map[string][]branch{
+		"on trunk": {{Name: "main", Current: true}},
+		"no PR":    unsubmitted,
+	} {
+		m, _ := key(model{s: state{branches: bs}}, 'm')
+		if m.menu.title == "" || len(m.menu.choices) != 0 {
+			t.Errorf("%s: got menu %q with %d choices, want a message only", name, m.menu.title, len(m.menu.choices))
+		}
+		if _, cmd := key(m, 'y'); cmd != nil {
+			t.Errorf("%s: y ran a command", name)
+		}
+	}
+}
+
 func TestScroll(t *testing.T) {
 	lines := strings.Split("0123456789", "")
 	for _, c := range []struct {

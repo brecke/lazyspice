@@ -203,7 +203,8 @@ var actions = []action{
 	{"p", "mise run --global stack:submit", "publish: restack, then submit the stack", ""},
 	{"y", "mise run --global stack:sync", "sync after a merge on GitHub", ""},
 	{"Y", "mise run --global stack:sync-and-submit", "sync, then submit what is left", ""},
-	{"m", "mise run --global stack:merge", "merge the bottom PR", ""},
+	// m opens the merge menus (askMerge); the command is shown, never run from here.
+	{"m", "git-spice branch merge", "merge the bottom PR: pick how, then confirm", ""},
 	{"u", "git-spice up", "check out the branch above", ""},
 	{"d", "git-spice down", "check out the branch below", ""},
 	{"U", "git-spice top", "check out the top of the stack", ""},
@@ -328,8 +329,117 @@ func (a action) run(sel string) tea.Cmd {
 	return run(a.line(sel), quiet[a.keys], append(strings.Fields(a.sh), a.target, sel)...)
 }
 
+type choice struct{ key, label string }
+
+// menu is a question asked in a popup; an empty title means none is open.
+// Without choices it is only a message.
+type menu struct {
+	title   string
+	choices []choice
+	cursor  int
+	pick    func(model, choice) (tea.Model, tea.Cmd)
+}
+
+func (m model) menuKey(k string) (tea.Model, tea.Cmd) {
+	mn := m.menu
+	switch k {
+	case "ctrl+c":
+		return m, tea.Quit
+	case "j", "down":
+		m.menu.cursor = max(0, min(mn.cursor+1, len(mn.choices)-1))
+	case "k", "up":
+		m.menu.cursor = max(0, mn.cursor-1)
+	case "esc", "q":
+		m.menu = menu{}
+	case "enter":
+		m.menu = menu{}
+		if mn.cursor < len(mn.choices) {
+			return mn.pick(m, mn.choices[mn.cursor])
+		}
+	default:
+		for _, c := range mn.choices {
+			if c.key == k {
+				m.menu = menu{}
+				return mn.pick(m, c)
+			}
+		}
+	}
+	return m, nil
+}
+
+func (mn menu) view() string {
+	lines := []string{strong.Render(mn.title)}
+	for i, c := range mn.choices {
+		cursor := "  "
+		if i == mn.cursor {
+			cursor = accent.Render("❯ ")
+		}
+		lines = append(lines, cursor+accent.Render(c.key)+"  "+c.label)
+	}
+	return pane.BorderForeground(lipgloss.Color("6")).Render(strings.Join(lines, "\n"))
+}
+
+// bottom is the lowest branch of the checked-out stack. git-spice merges
+// bottom-up, so it is the only branch that can be merged on its own.
+func bottom(bs []branch) *branch {
+	byName := map[string]*branch{}
+	var b *branch
+	for i := range bs {
+		byName[bs[i].Name] = &bs[i]
+		if bs[i].Current {
+			b = &bs[i]
+		}
+	}
+	for b != nil && b.Down != nil {
+		down := byName[b.Down.Name]
+		if down == nil || down.Down == nil {
+			return b
+		}
+		b = down
+	}
+	return nil // on trunk, or on a branch git-spice does not track
+}
+
+// askMerge merges the bottom PR of the checked-out stack in two questions:
+// the method, then a confirmation naming exactly the branch that is merged.
+func (m model) askMerge() (tea.Model, tea.Cmd) {
+	b := bottom(m.s.branches)
+	switch {
+	case b == nil:
+		m.menu = menu{title: "Nothing to merge: check out a branch of a stack first"}
+	case b.Change == nil:
+		m.menu = menu{title: b.Name + " has no PR yet: submit the stack first (p)"}
+	case strings.Contains(b.Name, ","):
+		// --branch takes a comma-separated list: never merge more than one branch.
+		m.menu = menu{title: "Cannot merge " + b.Name + ": its name contains a comma"}
+	default:
+		name, what := b.Name, b.Name+" "+b.Change.ID
+		m.menu = menu{
+			title:   "Merge " + what + " into " + b.Down.Name + ": how?",
+			choices: []choice{{"s", "squash"}, {"m", "merge"}, {"r", "rebase"}},
+			pick: func(m model, method choice) (tea.Model, tea.Cmd) {
+				m.menu = menu{
+					title:   "Merge " + what + " from the bottom of the stack with " + method.label + "?",
+					choices: []choice{{"y", "yes, merge it"}, {"n", "no, cancel"}},
+					pick: func(m model, c choice) (tea.Model, tea.Cmd) {
+						if c.key != "y" {
+							return m, nil
+						}
+						// git-spice's merge commands are an experiment, enabled per call as in the mise task.
+						argv := []string{"git", "-c", "spice.experiment.merge=true", "spice", "branch", "merge", "--branch=" + name, "--method=" + method.label}
+						return m, run(strings.Join(argv, " "), false, argv...)
+					},
+				}
+				return m, nil
+			},
+		}
+	}
+	return m, nil
+}
+
 type model struct {
 	s      state
+	menu   menu
 	cursor int
 	follow bool   // cursor tracks the checked-out branch until the user moves it
 	typed  string // shorthand typed so far
@@ -380,6 +490,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case tea.KeyPressMsg:
 		k := msg.String()
+		if m.menu.title != "" {
+			return m.menuKey(k)
+		}
 		switch {
 		case k == "ctrl+c", k == "q" && m.typed == "":
 			return m, tea.Quit
@@ -405,6 +518,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case len(k) == 1:
 			var a *action
 			if m.typed, a = press(m.typed, k); a != nil {
+				if a.keys == "m" {
+					return m.askMerge()
+				}
 				return m, a.run(m.target())
 			}
 		}
@@ -569,14 +685,24 @@ func (m model) View() tea.View {
 		box("Keys", m.keys(), m.w-left, bodyH-nextH))
 	footer := dim.Render(" j/k select · ⏎ check out · esc cancel · ctrl+r refresh · q quit")
 	switch {
+	case m.menu.title != "" && len(m.menu.choices) == 0:
+		footer = dim.Render(" esc close")
+	case m.menu.title != "":
+		footer = dim.Render(" press a highlighted key, or j/k and ⏎ · esc cancel")
 	case m.typed != "":
 		footer = " " + accent.Render(m.typed) + dim.Render("…  ⏎ run · esc cancel")
 	case sel != "":
 		footer = warn.Render(" commands that take a branch act on "+sel) + dim.Render(" · ⏎ check it out · q quit")
 	}
-	v := tea.NewView(lipgloss.JoinVertical(lipgloss.Left,
+	screen := lipgloss.JoinVertical(lipgloss.Left,
 		lipgloss.JoinHorizontal(lipgloss.Top, box("Stacks", m.stacks(bodyH-3), left, bodyH), right),
-		footer))
+		footer)
+	if m.menu.title != "" {
+		popup := m.menu.view()
+		x, y := max(0, (m.w-lipgloss.Width(popup))/2), max(0, (m.h-lipgloss.Height(popup))/2)
+		screen = lipgloss.NewCompositor(lipgloss.NewLayer(screen), lipgloss.NewLayer(popup).X(x).Y(y).Z(1)).Render()
+	}
+	v := tea.NewView(screen)
 	v.AltScreen, v.ReportFocus = true, true
 	return v
 }
