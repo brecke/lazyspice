@@ -14,6 +14,8 @@ go install github.com/brecke/lazyspice@latest
 
 That puts `lazyspice` in `$(go env GOPATH)/bin`; make sure that folder is on your `PATH`. Run the same command again to update.
 
+Or download a prebuilt binary for macOS or Linux from the [releases page](https://github.com/brecke/lazyspice/releases), unpack it and put `lazyspice` on your `PATH`.
+
 Or, from a clone:
 
 ```sh
@@ -24,7 +26,7 @@ The clone carries a `mise.toml` that pins the Go version for working on lazyspic
 
 ## Use
 
-Run `lazyspice` inside a repository or worktree.
+Run `lazyspice` inside a repository or worktree. `lazyspice --version` prints the version.
 
 - **Stacks** (left): every tracked branch drawn as a tree, tops of stacks first and trunk last, with lines showing what sits on what. `◉` is the checked-out branch, `●` a branch with a PR (in the PR's color) and `○` one without. A dashed yellow link (`╭╌`) means the branch needs restacking onto its base. Rows show `needs restack`, the PR and its status, `not submitted`, unpushed commits (`↑2 ↓0`) and, on the right, `⌂ name` for a branch checked out in a worktree (`⌂ here` for this one). The pane's title names the worktree you are in. Each branch lists its own commits below it, newest first. Colors follow your terminal theme: the checked-out branch is cyan and its stack bold, other stacks are dimmed; PRs are green when open, magenta when merged, red when closed; yellow marks what needs attention and red what is broken.
 - **Next** (top right): suggestions for the checked-out stack, each with the key to press.
@@ -125,3 +127,15 @@ go test ./...
 ```
 
 The whole program is `main.go`; the keymap is the `actions` table in it.
+
+Every push and pull request runs `gofmt`, `go vet`, staticcheck, govulncheck and the tests (`.github/workflows/ci.yml`).
+
+### Releasing
+
+Pick the version, then tag an up-to-date `main` and push the tag:
+
+```sh
+git tag -a v0.2.0 -m "lazyspice v0.2.0" && git push origin v0.2.0
+```
+
+`.github/workflows/release.yml` builds the binaries and publishes the release with them.

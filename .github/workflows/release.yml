@@ -1,0 +1,40 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Test
+        run: go test ./...
+      - name: Build
+        run: |
+          # Built outside the checkout: an untracked file there would stamp the version "+dirty".
+          out="$RUNNER_TEMP/dist"
+          for target in darwin/arm64 darwin/amd64 linux/arm64 linux/amd64; do
+            os=${target%/*} arch=${target#*/}
+            dir="$out/lazyspice_${TAG}_${os}_${arch}"
+            GOOS=$os GOARCH=$arch CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$dir/lazyspice" .
+            cp LICENSE README.md "$dir"
+            tar -C "$out" -czf "$dir.tar.gz" "$(basename "$dir")"
+          done
+          # Go stamps the version from the tag: refuse to publish binaries that report anything else.
+          test "$("$out/lazyspice_${TAG}_linux_amd64/lazyspice" --version)" = "lazyspice $TAG"
+          cd "$out" && sha256sum *.tar.gz > checksums.txt
+      - name: Publish
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --verify-tag --generate-notes
+          gh release upload "$TAG" "$RUNNER_TEMP"/dist/*.tar.gz "$RUNNER_TEMP/dist/checksums.txt" --clobber

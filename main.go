@@ -7,11 +7,13 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -1039,6 +1041,14 @@ func (m model) View() tea.View {
 }
 
 func main() {
+	showVersion := flag.Bool("version", false, "print the version and exit")
+	flag.Parse()
+	if *showVersion {
+		// Go records the module version at build time: the tag for a release or go install, a pseudo-version otherwise.
+		bi, _ := debug.ReadBuildInfo()
+		fmt.Println("lazyspice", bi.Main.Version)
+		return
+	}
 	for _, bin := range []string{"git", "git-spice"} {
 		if _, err := exec.LookPath(bin); err != nil {
 			fmt.Fprintln(os.Stderr, "lazyspice:", err)
