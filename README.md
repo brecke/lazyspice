@@ -8,13 +8,17 @@ It shows your stacks, suggests the next step, and runs git-spice commands from t
 
 The only thing lazyspice needs at run time is [git-spice](https://abhinav.github.io/git-spice/start/install/), on your `PATH` under the name `git-spice`, next to `git`. Building it takes Go 1.27 or newer.
 
-From this folder:
+```sh
+go install github.com/brecke/lazyspice@latest
+```
+
+That puts `lazyspice` in `$(go env GOPATH)/bin`; make sure that folder is on your `PATH`. Run the same command again to update.
+
+Or, from a clone:
 
 ```sh
 go build -o ~/.local/bin/lazyspice .
 ```
-
-Make sure `~/.local/bin` is on your `PATH`. Run the same command again after pulling changes.
 
 ## Use
 

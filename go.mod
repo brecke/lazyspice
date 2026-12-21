@@ -1,4 +1,4 @@
-module lazyspice
+module github.com/brecke/lazyspice
 
 go 1.27.5
 
