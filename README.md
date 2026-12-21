@@ -20,6 +20,8 @@ Or, from a clone:
 go build -o ~/.local/bin/lazyspice .
 ```
 
+The clone carries a `mise.toml` that pins the Go version for working on lazyspice: with [mise](https://mise.jdx.dev/), `mise install` fetches it and `mise run install` does the build above. lazyspice itself never calls mise.
+
 ## Use
 
 Run `lazyspice` inside a repository or worktree.
