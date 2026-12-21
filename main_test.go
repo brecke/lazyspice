@@ -39,6 +39,42 @@ func TestTree(t *testing.T) {
 	}
 }
 
+func TestRails(t *testing.T) {
+	// hotfix forks off feat-a next to feat-b, which carries feat-c and needs restacking.
+	bs, err := tree(`
+{"name":"main","ups":[{"name":"feat-a"},{"name":"other"}]}
+{"name":"feat-a","down":{"name":"main"},"ups":[{"name":"feat-b"},{"name":"hotfix"}]}
+{"name":"feat-b","down":{"name":"feat-a","needsRestack":true},"ups":[{"name":"feat-c"}]}
+{"name":"feat-c","current":true,"down":{"name":"feat-b"}}
+{"name":"hotfix","down":{"name":"feat-a"}}
+{"name":"other","down":{"name":"main"}}
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for i, r := range rails(bs) {
+		got = append(got, r.pass+r.link+"● "+bs[i].Name, r.under+"commit")
+	}
+	want := []string{
+		"    ╭──● feat-c",
+		"    │    commit",
+		"  ╭╌┴● feat-b",
+		"  │    commit",
+		"  ├──● hotfix",
+		"  │    commit",
+		"╭─┴● feat-a",
+		"│    commit",
+		"├──● other",
+		"│    commit",
+		"● main",
+		"  commit",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("got:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
 func TestSuggest(t *testing.T) {
 	bs, _ := tree(sample)
 	cases := []struct {

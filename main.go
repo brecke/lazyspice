@@ -793,31 +793,89 @@ var (
 	prStyle = map[string]lipgloss.Style{"open": good, "merged": fg("5"), "closed": bad}
 )
 
+// rail is the piece of the tree drawn left of one branch: the lines passing
+// by on their way down, the branch's own link to its base, and what continues
+// beside the commit lines under it.
+type rail struct{ pass, link, under string }
+
+// rails draws the connectors for branches in tree order, tops first:
+//
+//	    ╭──  a branch with nothing on it
+//	  ╭╌┴    one that carries the branch above, and needs restacking
+//	  ├──    a second branch on the same base
+//	╭─┴
+func rails(bs []branch) []rail {
+	open := map[int]bool{} // column → a line runs down through it to a base not drawn yet
+	pass := func(cols int) string {
+		var s strings.Builder
+		for c := range cols {
+			if open[c] {
+				s.WriteString("│ ")
+			} else {
+				s.WriteString("  ")
+			}
+		}
+		return s.String()
+	}
+	rs := make([]rail, len(bs))
+	for i, b := range bs {
+		if b.depth == 0 { // trunk: the node itself sits where the lines end
+			rs[i].under = "  "
+			continue
+		}
+		col := b.depth - 1
+		corner, line := "╭", "─"
+		if open[col] {
+			corner = "├"
+		}
+		if b.Down != nil && b.Down.NeedsRestack {
+			line = "╌" // the link to its base is broken
+		}
+		joint := line
+		if open[col+1] {
+			joint = "┴"
+		}
+		rs[i].pass, rs[i].link = pass(col), corner+line+joint
+		open[col], open[col+1] = true, false
+		rs[i].under = pass(col+1) + "   "
+	}
+	return rs
+}
+
 // row renders a branch for a pane width cells wide inside.
-func row(b branch, selected bool, width int) string {
-	cursor, mark, name := "  ", "□ ", b.Name
+func row(b branch, r rail, selected bool, width int) string {
+	cursor := "  "
 	if selected {
 		cursor = accent.Render("❯ ")
 	}
+	own := lipgloss.NewStyle() // other stacks stay in the background
+	if !b.inStack {
+		own = dim
+	}
+	link, node, name := own, own.Render("○"), own.Render(b.Name)
+	if b.Down != nil && b.Down.NeedsRestack {
+		link = warn
+	}
+	pr := dim // PR status unknown: not signed in, or the forge did not answer
+	if c := b.Change; c != nil {
+		if st, ok := prStyle[c.Status]; ok {
+			pr = st
+		}
+		node = pr.Render("●")
+	}
 	switch {
 	case b.Current:
-		mark, name = accent.Render("■ "), accent.Render(name)
+		node, name = accent.Render("◉"), accent.Render(b.Name)
 	case b.inStack:
-		name = strong.Render(name)
-	default:
-		name = dim.Render(name)
+		name = strong.Render(b.Name)
 	}
-	s := cursor + strings.Repeat("  ", b.depth) + mark + name
+	s := cursor + dim.Render(r.pass) + link.Render(r.link) + node + " " + name
 	if b.Down != nil && b.Down.NeedsRestack {
 		s += warn.Render(" needs restack")
 	}
 	switch c := b.Change; {
 	case c != nil:
-		st, ok := prStyle[c.Status]
-		if !ok {
-			st = dim // status unknown: not signed in, or the forge did not answer
-		}
-		s += st.Render(strings.TrimRight(" "+c.ID+" "+c.Status, " "))
+		s += pr.Render(strings.TrimRight(" "+c.ID+" "+c.Status, " "))
 	case b.Down != nil && len(b.Commits) > 0:
 		s += dim.Render(" not submitted")
 	}
@@ -848,18 +906,19 @@ func (m model) stacks(rows, width int) []string {
 		return strings.Split(bad.Render(m.s.err), "\n")
 	}
 	var lines []string
+	rs := rails(m.s.branches)
 	top, bottom := 0, 0 // the selected branch: its row and its last commit
 	for i, b := range m.s.branches {
 		if i == m.cursor {
 			top = len(lines)
 		}
-		lines = append(lines, row(b, i == m.cursor, width))
+		lines = append(lines, row(b, rs[i], i == m.cursor, width))
 		sha := hash
 		if !b.inStack {
 			sha = dim // other stacks stay in the background
 		}
 		for _, c := range b.Commits {
-			lines = append(lines, strings.Repeat("  ", b.depth+2)+sha.Render(fmt.Sprintf("%.7s", c.SHA))+dim.Render(" "+c.Subject))
+			lines = append(lines, "  "+dim.Render(rs[i].under)+sha.Render(fmt.Sprintf("%.7s", c.SHA))+dim.Render(" "+c.Subject))
 		}
 		if i == m.cursor {
 			bottom = len(lines) - 1

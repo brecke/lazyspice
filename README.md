@@ -20,7 +20,7 @@ Make sure `~/.local/bin` is on your `PATH`. Run the same command again after pul
 
 Run `lazyspice` inside a repository or worktree.
 
-- **Stacks** (left): every tracked branch, tops of stacks first and trunk last. `■` is the checked-out branch. Rows show `needs restack`, the PR and its status, `not submitted`, unpushed commits (`↑2 ↓0`) and, on the right, `⌂ name` for a branch checked out in a worktree (`⌂ here` for this one). The pane's title names the worktree you are in. Each branch lists its own commits below it, newest first. Colors follow your terminal theme: the checked-out branch is cyan and its stack bold, other stacks are dimmed; PRs are green when open, magenta when merged, red when closed; yellow marks what needs attention and red what is broken.
+- **Stacks** (left): every tracked branch drawn as a tree, tops of stacks first and trunk last, with lines showing what sits on what. `◉` is the checked-out branch, `●` a branch with a PR (in the PR's color) and `○` one without. A dashed yellow link (`╭╌`) means the branch needs restacking onto its base. Rows show `needs restack`, the PR and its status, `not submitted`, unpushed commits (`↑2 ↓0`) and, on the right, `⌂ name` for a branch checked out in a worktree (`⌂ here` for this one). The pane's title names the worktree you are in. Each branch lists its own commits below it, newest first. Colors follow your terminal theme: the checked-out branch is cyan and its stack bold, other stacks are dimmed; PRs are green when open, magenta when merged, red when closed; yellow marks what needs attention and red what is broken.
 - **Next** (top right): suggestions for the checked-out stack, each with the key to press.
 - **Keys** (bottom right): what you can press now, with the exact command it runs.
 
