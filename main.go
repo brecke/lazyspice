@@ -1,6 +1,7 @@
 // lazyspice is a keyboard front-end for git-spice. It never reimplements a
-// command: every action hands the terminal to the real one, so git-spice's own
-// prompts, editors and conflict messages keep working.
+// command: an action runs the real one, in a popup when it has nothing to ask
+// and on the terminal otherwise, so git-spice's own prompts and editors keep
+// working.
 package main
 
 import (
@@ -228,7 +229,7 @@ var actions = []action{
 	{"i", `{ git show-ref --verify --quiet refs/spice/data || git-spice repo init; } && { git-spice auth status || git-spice auth login; }`, "set up git-spice here and sign in", ""},
 	{"t", "git-spice branch track", "track this branch; git-spice guesses its base", ""},
 	{"n", `printf 'New branch name: '; read -r name && [ -n "$name" ] && git-spice branch create --no-commit -- "$name"`, "next PR: new branch above this one", ""},
-	// p, y, Y and the restacks run in a popup (start); p and Y from here instead when git-spice has to prompt (askSubmit).
+	// Whatever asks nothing runs in a popup (start); p and Y from here instead when git-spice has to prompt (askSubmit).
 	{"p", "git-spice stack restack && git-spice stack submit", "publish: restack, then submit the stack", ""},
 	{"y", "git-spice repo sync --restack", "sync after a merge: update trunk, drop merged branches", ""},
 	// Sync can delete the checked-out branch: remember the top of the stack and return to it before submitting.
@@ -284,7 +285,8 @@ var actions = []action{
 	{"rs", "git-spice repo sync", "pull trunk, delete merged branches", ""},
 	{"rr", "git-spice repo restack", "restack all tracked branches", ""},
 
-	{"rbc", "git-spice rebase continue", "continue an interrupted operation", ""},
+	// --no-edit: it runs in the popup, where git cannot open an editor for the commit message.
+	{"rbc", "git-spice rebase continue --no-edit", "continue an interrupted operation", ""},
 	{"rba", "git-spice rebase abort", "abort an interrupted operation", ""},
 }
 
@@ -664,15 +666,20 @@ func (m model) start(a *action) (tea.Model, tea.Cmd) {
 		return m.askSubmit("Publishing the stack", a, true)
 	case "Y":
 		return m.askSubmit(syncing, a, false)
-	case "y":
+	case "y", "rs":
 		// Unable to prompt in the popup, git-spice warns about the branches it would ask to delete, and keeps them.
 		return m.startJob(job{title: "Syncing"}, a.argv("")...)
-	case "rr", "sr", "br", "usr", "dsr":
+	case "rba":
+		return m.startJob(job{title: "Aborting the rebase"}, a.argv("")...)
+	case "rr", "sr", "br", "usr", "dsr", "rbc":
 		restacking := job{
 			title: "Restacking",
 			// What usually comes next: the restacked branches still have to be pushed.
 			offer: choice{"p", "publish the stack"},
 			then:  func(m model) (tea.Model, tea.Cmd) { return m.askSubmit("Publishing the stack", bound("p"), true) },
+		}
+		if a.keys == "rbc" {
+			restacking.title = "Continuing the rebase"
 		}
 		return m.startJob(restacking, a.argv(m.target())...)
 	}

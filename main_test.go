@@ -229,7 +229,7 @@ func TestPublishAsksAboutNewPRs(t *testing.T) {
 	}
 }
 
-func TestRestacksRunInThePopup(t *testing.T) {
+func TestWhatAsksNothingRunsInThePopup(t *testing.T) {
 	t.Chdir(t.TempDir()) // the restack really starts: outside any repository it can only fail
 	bs, _ := tree(sample)
 	var m tea.Model = model{s: state{branches: bs}, cursor: slices.IndexFunc(bs, func(b branch) bool { return b.Name == "feat-a" })}
@@ -247,6 +247,20 @@ func TestRestacksRunInThePopup(t *testing.T) {
 		t.Errorf("rr: got job %q, want the repo restack in the popup", m.(model).job.lines)
 	}
 	drain(m)
+	for keys, want := range map[string]string{
+		"rs":  "$ git-spice repo sync",
+		"rbc": "$ git-spice rebase continue --no-edit", // git cannot open an editor in the popup
+		"rba": "$ git-spice rebase abort",
+	} {
+		m = model{follow: true}
+		for _, k := range keys {
+			m, _ = m.Update(tea.KeyPressMsg{Code: k, Text: string(k)})
+		}
+		if j := m.(model).job; len(j.lines) == 0 || j.lines[0] != want {
+			t.Errorf("%s: got job %q, want %q in the popup", keys, j.lines, want)
+		}
+		drain(m)
+	}
 }
 
 func TestJob(t *testing.T) {

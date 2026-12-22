@@ -2,7 +2,7 @@
 
 A terminal UI for [git-spice](https://abhinav.github.io/git-spice/), meant to sit next to lazygit: lazygit for worktrees, diffs and staging, lazyspice for the stack inside a worktree.
 
-It shows your stacks, suggests the next step, and runs git-spice commands from the keyboard. It never reimplements a command: the real one takes over the terminal, so git-spice's own prompts, editors and conflict messages work as usual.
+It shows your stacks, suggests the next step, and runs git-spice commands from the keyboard. It never reimplements a command: it runs the real one, in a popup when the command has nothing to ask and on the terminal otherwise, so git-spice's own prompts and editors work as usual.
 
 ## Install
 
@@ -67,7 +67,7 @@ The everyday path through a stack, one key each:
 | `Y` | the same sync, then restack and submit | sync, then publish what is left of the stack |
 | `m` | `git-spice branch merge` | merge the bottom PR, see [Merging](#merging) |
 
-`Y` remembers the top of the stack first, because the sync can delete the branch you are on, and returns to it before submitting. `p`, `y` and `Y` run in a popup, where git-spice cannot ask questions. During a sync it would ask whether to delete a branch whose PR was closed without merging, or was merged while the branch has other commits; in the popup it warns and keeps the branch. Run `rs` to be asked.
+`Y` remembers the top of the stack first, because the sync can delete the branch you are on, and returns to it before submitting. `p`, `y` and `Y` run in a popup, where git-spice cannot ask questions. During a sync it would ask whether to delete a branch whose PR was closed without merging, or was merged while the branch has other commits; in the popup it warns and keeps the branch. Delete it with `bd` if you want it gone.
 
 ### Worktrees
 
@@ -111,7 +111,9 @@ Everything else is git-spice's own shorthand: type `usr` and it runs `git-spice 
 
 A shorthand that is also the start of a longer one (`bc` and `bco`, `u` and `us…`) waits for enter. The Keys pane marks those with `⏎`.
 
-The restacks (`rr`, `sr`, `br`, `usr`, `dsr`) ask nothing, so they run in the popup like `p` does. When one succeeds, the popup offers `p` next to `⏎`, to publish the restacked stack. A conflict shows in the popup and leaves the rebase paused: resolve it, then `rbc`.
+The restacks (`rr`, `sr`, `br`, `usr`, `dsr`) ask nothing, so they run in the popup like `p` does. When one succeeds, the popup offers `p` next to `⏎`, to publish the restacked stack. A conflict shows in the popup and leaves the rebase paused: resolve and stage it, then `rbc` to continue or `rba` to abort.
+
+`rbc`, `rba` and `rs` run in the popup too. `rbc` passes `--no-edit`, because git cannot open an editor there: the commit keeps its message. `rs` is the sync of `y` without the restack, and keeps branches the same way.
 
 ### Acting on another branch
 
