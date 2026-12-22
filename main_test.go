@@ -229,6 +229,26 @@ func TestPublishAsksAboutNewPRs(t *testing.T) {
 	}
 }
 
+func TestRestacksRunInThePopup(t *testing.T) {
+	t.Chdir(t.TempDir()) // the restack really starts: outside any repository it can only fail
+	bs, _ := tree(sample)
+	var m tea.Model = model{s: state{branches: bs}, cursor: slices.IndexFunc(bs, func(b branch) bool { return b.Name == "feat-a" })}
+	// "br" is also the start of "brn", so it waits for enter: both ways in must reach the popup.
+	for _, k := range []tea.KeyPressMsg{{Code: 'b', Text: "b"}, {Code: 'r', Text: "r"}, {Code: tea.KeyEnter}} {
+		m, _ = m.Update(k)
+	}
+	j := m.(model).job
+	if j.title == "" || j.lines[0] != "$ git-spice branch restack --branch feat-a" || j.offer.key != "p" {
+		t.Errorf("br on feat-a: job %q running %q, offering %q; want a restack of feat-a in the popup, with p offered after it", j.title, j.lines, j.offer.key)
+	}
+	drain(m)
+	m, _ = model{s: state{branches: bs}, follow: true}.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
+	if m, _ = m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"}); m.(model).job.lines[0] != "$ git-spice repo restack" {
+		t.Errorf("rr: got job %q, want the repo restack in the popup", m.(model).job.lines)
+	}
+	drain(m)
+}
+
 func TestJob(t *testing.T) {
 	started, _ := model{}.startJob(job{title: "t", total: 4}, "sh", "-c", `echo "INF a: restacked on main"; echo "ERR boom" >&2; echo "INF Created #1: url"; exit 3`)
 	m := drain(started)

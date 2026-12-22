@@ -228,7 +228,7 @@ var actions = []action{
 	{"i", `{ git show-ref --verify --quiet refs/spice/data || git-spice repo init; } && { git-spice auth status || git-spice auth login; }`, "set up git-spice here and sign in", ""},
 	{"t", "git-spice branch track", "track this branch; git-spice guesses its base", ""},
 	{"n", `printf 'New branch name: '; read -r name && [ -n "$name" ] && git-spice branch create --no-commit -- "$name"`, "next PR: new branch above this one", ""},
-	// p, y and Y run in a popup; p and Y from here instead when git-spice has to prompt (askSubmit).
+	// p, y, Y and the restacks run in a popup (start); p and Y from here instead when git-spice has to prompt (askSubmit).
 	{"p", "git-spice stack restack && git-spice stack submit", "publish: restack, then submit the stack", ""},
 	{"y", "git-spice repo sync --restack", "sync after a merge: update trunk, drop merged branches", ""},
 	// Sync can delete the checked-out branch: remember the top of the stack and return to it before submitting.
@@ -352,11 +352,16 @@ func run(display string, quiet bool, argv ...string) tea.Cmd {
 	return tea.ExecProcess(c, func(error) tea.Msg { return doneMsg{} })
 }
 
-func (a action) run(sel string) tea.Cmd {
+// argv is the action as a command line. Aimed at sel it is plain words, never a script.
+func (a action) argv(sel string) []string {
 	if a.target == "" || sel == "" {
-		return run(a.sh, quiet[a.keys], "sh", "-c", a.sh)
+		return []string{"sh", "-c", a.sh}
 	}
-	return run(a.line(sel), quiet[a.keys], append(strings.Fields(a.sh), a.target, sel)...)
+	return append(strings.Fields(a.sh), a.target, sel)
+}
+
+func (a action) run(sel string) tea.Cmd {
+	return run(a.line(sel), quiet[a.keys], a.argv(sel)...)
 }
 
 type choice struct{ key, label string }
@@ -650,6 +655,30 @@ func (m model) askSubmit(title string, a *action, bar bool) (tea.Model, tea.Cmd)
 	return m, nil
 }
 
+// start runs an action: in the popup when it has nothing to ask, on the terminal otherwise.
+func (m model) start(a *action) (tea.Model, tea.Cmd) {
+	switch a.keys {
+	case "m":
+		return m.askMerge()
+	case "p":
+		return m.askSubmit("Publishing the stack", a, true)
+	case "Y":
+		return m.askSubmit(syncing, a, false)
+	case "y":
+		// Unable to prompt in the popup, git-spice warns about the branches it would ask to delete, and keeps them.
+		return m.startJob(job{title: "Syncing"}, a.argv("")...)
+	case "rr", "sr", "br", "usr", "dsr":
+		restacking := job{
+			title: "Restacking",
+			// What usually comes next: the restacked branches still have to be pushed.
+			offer: choice{"p", "publish the stack"},
+			then:  func(m model) (tea.Model, tea.Cmd) { return m.askSubmit("Publishing the stack", bound("p"), true) },
+		}
+		return m.startJob(restacking, a.argv(m.target())...)
+	}
+	return m, a.run(m.target())
+}
+
 type model struct {
 	s      state
 	menu   menu
@@ -735,7 +764,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a := bound(m.typed)
 			m.typed = ""
 			if a != nil {
-				return m, a.run(m.target())
+				return m.start(a)
 			}
 		case k == "enter":
 			if m.cursor < len(m.s.branches) {
@@ -758,18 +787,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case len(k) == 1:
 			var a *action
 			if m.typed, a = press(m.typed, k); a != nil {
-				switch a.keys {
-				case "m":
-					return m.askMerge()
-				case "p":
-					return m.askSubmit("Publishing the stack", a, true)
-				case "Y":
-					return m.askSubmit(syncing, a, false)
-				case "y":
-					// Unable to prompt in the popup, git-spice warns about the branches it would ask to delete, and keeps them.
-					return m.startJob(job{title: "Syncing"}, "sh", "-c", a.sh)
-				}
-				return m, a.run(m.target())
+				return m.start(a)
 			}
 		}
 	}

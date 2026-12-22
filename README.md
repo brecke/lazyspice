@@ -111,6 +111,8 @@ Everything else is git-spice's own shorthand: type `usr` and it runs `git-spice 
 
 A shorthand that is also the start of a longer one (`bc` and `bco`, `u` and `us…`) waits for enter. The Keys pane marks those with `⏎`.
 
+The restacks (`rr`, `sr`, `br`, `usr`, `dsr`) ask nothing, so they run in the popup like `p` does. When one succeeds, the popup offers `p` next to `⏎`, to publish the restacked stack. A conflict shows in the popup and leaves the rebase paused: resolve it, then `rbc`.
+
 ### Acting on another branch
 
 Move the cursor onto a branch other than the checked-out one and the shorthands that can take a branch run against it. The footer names the target, and each aimed row shows `→ branch` and the full command.
