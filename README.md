@@ -8,6 +8,14 @@ It shows your stacks, suggests the next step, and runs git-spice commands from t
 
 The only thing lazyspice needs at run time is [git-spice](https://abhinav.github.io/git-spice/start/install/), on your `PATH` under the name `git-spice`, next to `git`. Building it takes Go 1.27 or newer.
 
+With [Homebrew](https://brew.sh/), on macOS or Linux:
+
+```sh
+brew install brecke/tap/lazyspice
+```
+
+With Go:
+
 ```sh
 go install github.com/brecke/lazyspice@latest
 ```
@@ -138,4 +146,6 @@ Pick the version, then tag an up-to-date `main` and push the tag:
 git tag -a v0.2.0 -m "lazyspice v0.2.0" && git push origin v0.2.0
 ```
 
-`.github/workflows/release.yml` builds the binaries and publishes the release with them.
+`.github/workflows/release.yml` builds the binaries, publishes the release with them, and points the Homebrew formula in [brecke/homebrew-tap](https://github.com/brecke/homebrew-tap) at the new version. It pushes there with the deploy key stored in the `TAP_DEPLOY_KEY` secret.
+
+Dependabot opens a pull request each week for outdated Go modules and GitHub Actions (`.github/dependabot.yml`).

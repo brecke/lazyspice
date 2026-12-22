@@ -38,3 +38,59 @@ jobs:
         run: |
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --verify-tag --generate-notes
           gh release upload "$TAG" "$RUNNER_TEMP"/dist/*.tar.gz "$RUNNER_TEMP/dist/checksums.txt" --clobber
+      - uses: actions/checkout@v7
+        with:
+          repository: brecke/homebrew-tap
+          ssh-key: ${{ secrets.TAP_DEPLOY_KEY }}
+          path: tap
+      - name: Update the Homebrew formula
+        run: |
+          base="https://github.com/brecke/lazyspice/releases/download/$TAG/lazyspice_$TAG"
+          sum() { awk -v f="lazyspice_${TAG}_$1.tar.gz" '$2 == f { print $1 }' "$RUNNER_TEMP/dist/checksums.txt"; }
+          cat > tap/Formula/lazyspice.rb <<EOF
+          class Lazyspice < Formula
+            desc "Terminal UI for git-spice"
+            homepage "https://github.com/brecke/lazyspice"
+            license "MIT"
+
+            on_macos do
+              on_arm do
+                url "${base}_darwin_arm64.tar.gz"
+                sha256 "$(sum darwin_arm64)"
+              end
+              on_intel do
+                url "${base}_darwin_amd64.tar.gz"
+                sha256 "$(sum darwin_amd64)"
+              end
+            end
+
+            on_linux do
+              on_arm do
+                url "${base}_linux_arm64.tar.gz"
+                sha256 "$(sum linux_arm64)"
+              end
+              on_intel do
+                url "${base}_linux_amd64.tar.gz"
+                sha256 "$(sum linux_amd64)"
+              end
+            end
+
+            def install
+              bin.install "lazyspice"
+            end
+
+            # Not a depends_on: that would install a second git-spice over one from its cask, mise or go install.
+            def caveats
+              "lazyspice needs git-spice on your PATH: brew install git-spice"
+            end
+
+            test do
+              assert_equal "lazyspice v#{version}", shell_output("#{bin}/lazyspice --version").strip
+            end
+          end
+          EOF
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git diff --quiet || git commit -am "lazyspice ${TAG#v}"
+          git push
