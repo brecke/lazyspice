@@ -4,6 +4,8 @@ A terminal UI for [git-spice](https://abhinav.github.io/git-spice/), meant to si
 
 It shows your stacks, suggests the next step, and runs git-spice commands from the keyboard. It never reimplements a command: it runs the real one, in a popup when the command has nothing to ask and on the terminal otherwise, so git-spice's own prompts and editors work as usual.
 
+![lazyspice in a terminal: the stacks as a tree with their commits and pull requests on the left, suggested next steps and the keys on the right](docs/screenshot.png)
+
 ## Install
 
 The only thing lazyspice needs at run time is [git-spice](https://abhinav.github.io/git-spice/start/install/), on your `PATH` under the name `git-spice`, next to `git`. Building it takes Go 1.27 or newer.
